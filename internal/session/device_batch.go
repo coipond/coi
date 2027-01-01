@@ -33,7 +33,19 @@ type deviceBatch struct {
 	removed map[string]bool
 	mounts  map[string]container.DiskMount
 	order   []string
+	// gcFolded is set by Flush when the PATCH carried the git gc env
+	// decision to completion (set, already-set, or a deliberate refusal).
+	gcFolded bool
 }
+
+// configPatchMounter is the optional Manager method that folds config into
+// the device PATCH (container.Manager.MountDisksWithConfig); a mounter
+// without it just gets the devices.
+type configPatchMounter interface {
+	MountDisksWithConfig(mounts []container.DiskMount, decide func(*container.PatchConfigInfo) map[string]string) error
+}
+
+var _ configPatchMounter = (*container.Manager)(nil)
 
 // newDeviceBatch wraps mgr. It needs mgr's MountDisks (one PATCH per batch);
 // without it the changes are applied one call each, as before.
@@ -49,13 +61,19 @@ func newDeviceBatch(mgr container.ContainerManager, logger func(string)) *device
 }
 
 // MountBatched runs mount against a deviceBatch over mgr, then applies the
-// devices it queued with Flush. mgr's container must not be running.
-func MountBatched(mgr container.ContainerManager, logger func(string), mount func(container.ContainerManager) error) error {
+// devices it queued with Flush. mgr's container must not be running. The
+// bool reports whether the batch's PATCH folded the git reflog-expiry env
+// decision (worktreeGCEnvPatchConfig): the caller then has nothing left to
+// reconcile after the start.
+func MountBatched(mgr container.ContainerManager, logger func(string), mount func(container.ContainerManager) error) (bool, error) {
 	batch := newDeviceBatch(mgr, logger)
 	if err := mount(batch); err != nil {
-		return err
+		return false, err
 	}
-	return batch.Flush()
+	if err := batch.Flush(); err != nil {
+		return false, err
+	}
+	return batch.gcFolded, nil
 }
 
 // deviceFlusher is a device API that queues disk device changes until Flush
@@ -143,7 +161,35 @@ func (b *deviceBatch) Flush() error {
 		mounts = append(mounts, b.mounts[name])
 	}
 	b.removed, b.mounts, b.order = map[string]bool{}, map[string]container.DiskMount{}, nil
-	if len(mounts) == 0 || b.mounter.MountDisks(mounts) == nil {
+	if len(mounts) == 0 {
+		return nil
+	}
+	// The git gc env rides on the same PATCH: the decision reads the GET's
+	// state (inside MountDisksWithConfig) and the full set of devices the
+	// container will have, so a fresh launch costs no extra Incus call.
+	adding := make(map[string]container.DiskMount, len(mounts))
+	for _, d := range mounts {
+		adding[d.Name] = d
+	}
+	handled, sentCfg := false, false
+	decide := func(info *container.PatchConfigInfo) map[string]string {
+		cfg, done := worktreeGCEnvPatchConfig(info, adding, b.logger)
+		handled, sentCfg = done, len(cfg) > 0
+		return cfg
+	}
+	// retryPlain: without folded config the plain batch body is exactly the
+	// one that just failed, so repeating it cannot help; with config the
+	// failure may be the config's fault and the plain retry can still land
+	// the devices (the reconciler then writes the config).
+	retryPlain := true
+	if cpm, ok := b.mounter.(configPatchMounter); ok {
+		if err := cpm.MountDisksWithConfig(mounts, decide); err == nil {
+			b.gcFolded = b.gcFolded || handled
+			return nil
+		}
+		retryPlain = sentCfg
+	}
+	if retryPlain && b.mounter.MountDisks(mounts) == nil {
 		return nil
 	}
 	var failed []string

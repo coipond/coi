@@ -468,6 +468,9 @@ func (a *App) runExecArgs(ctx context.Context, containerName string, uid int, cw
 	if err != nil {
 		return nil, err
 	}
+	// A forwarded GIT_CONFIG_COUNT would replace coi's container-level one;
+	// fold coi's entries in so neither side is silently lost.
+	session.MergeWorktreeGCEnv(ctx, containerName, env)
 	envArgs, err := container.StageExecEnv(ctx, containerName, &uid, &uid, env)
 	if err != nil {
 		return nil, err
@@ -587,11 +590,13 @@ func (a *App) resolveContainerWorkspacePath(absWorkspace string, forcePreserve b
 // applyWorkspaceMounts mounts the workspace and all configured additional directories
 // into the container, then applies security (read-only) mounts. For restarted persistent
 // containers it retrieves the existing workspace path from the container config instead.
-func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName, absWorkspace string, containerWorkspacePath *string, mountConfig *session.MountConfig, useShift, rawIdmapActive, wasRestarted bool, worktree *session.GitWorktreeLayout, nestedScan session.NestedGitScan) error {
+// The bool reports whether the device PATCH folded the git reflog-expiry env
+// decision (session.MountBatched).
+func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName, absWorkspace string, containerWorkspacePath *string, mountConfig *session.MountConfig, useShift, rawIdmapActive, wasRestarted bool, worktree *session.GitWorktreeLayout, nestedScan session.NestedGitScan) (bool, error) {
 	if wasRestarted {
 		fmt.Fprintf(os.Stderr, "Reusing existing workspace mount...\n")
 		*containerWorkspacePath = mgr.GetWorkspacePath()
-		return nil
+		return false, nil
 	}
 	return session.MountBatched(mgr, stderrLogFn, func(mgr container.ContainerManager) error {
 		return a.addWorkspaceDevices(mgr, containerName, absWorkspace, *containerWorkspacePath, mountConfig, useShift, rawIdmapActive, worktree, nestedScan)
@@ -711,7 +716,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	if worktree != nil {
 		commonDir = worktree.CommonDir
 		writableHooks := config.BoolVal(a.cfg.Git.WritableHooks)
-		cProtected, cErr = session.SetupCommonDirProtection(mgr, commonDir, useShift, writableHooks, &a.cfg.Security)
+		cProtected, cErr = session.SetupCommonDirProtection(mgr, worktree, absWorkspace, useShift, writableHooks, &a.cfg.Security)
 		if errors.Is(cErr, session.ErrProtectFailed) {
 			return cErr
 		}

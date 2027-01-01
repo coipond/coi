@@ -90,7 +90,8 @@ func TestSetupCommonDirProtection_CommonDir(t *testing.T) {
 	}
 
 	rec := &recordingDevices{}
-	protected, err := SetupCommonDirProtection(rec, common, false, false, nil)
+	layout := &GitWorktreeLayout{GitDir: filepath.Join(common, "worktrees", "a"), CommonDir: common}
+	protected, err := SetupCommonDirProtection(rec, layout, t.TempDir(), false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestSetupCommonDirProtection_CommonDir(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(common, bRel)); !os.IsNotExist(err) {
 		t.Errorf("%s must not be created: %v", bRel, err)
 	}
-	for _, rel := range []string{"commondir", aRel} {
+	for _, rel := range []string{"commondir", aRel, filepath.Join("worktrees", "b")} {
 		path := filepath.Join(common, rel)
 		if !slices.ContainsFunc(rec.mounts, func(m mountedDevice) bool { return m.path == path && m.readonly }) {
 			t.Errorf("expected a read-only mount at %s, got %v", path, rec.mounts)
@@ -143,7 +144,8 @@ func TestCommonDir_WorktreeEntriesInOneBatch(t *testing.T) {
 		}
 
 		dev = &batchDevices{}
-		if _, err := SetupCommonDirProtection(dev, filepath.Join(ws, ".git"), false, false, nil); err != nil {
+		layout := &GitWorktreeLayout{CommonDir: filepath.Join(ws, ".git")}
+		if _, err := SetupCommonDirProtection(dev, layout, ws, false, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(dev.mounts) != 0 || len(dev.batches) != 1 {
@@ -648,7 +650,7 @@ func TestSetupCommonDirProtection_SubmoduleGitDirs(t *testing.T) {
 	}
 
 	dev := &batchDevices{}
-	protected, err := SetupCommonDirProtection(dev, common, false, false, nil)
+	protected, err := SetupCommonDirProtection(dev, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -701,7 +703,7 @@ func TestSetupCommonDirProtection_SubmoduleGitDirOptOutsAndSymlinks(t *testing.T
 	}
 
 	sec := &config.SecurityConfig{WritablePaths: []string{"modules/sub/config"}}
-	protected, err := SetupCommonDirProtection(&batchDevices{}, common, false, true, sec)
+	protected, err := SetupCommonDirProtection(&batchDevices{}, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, true, sec)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -725,7 +727,7 @@ func TestSetupCommonDirProtection_SubmoduleGitDirOptOutsAndSymlinks(t *testing.T
 	}
 
 	disabled := &config.SecurityConfig{DisableProtection: true}
-	if got, err := SetupCommonDirProtection(&batchDevices{}, common, false, false, disabled); err != nil || len(got) != 0 {
+	if got, err := SetupCommonDirProtection(&batchDevices{}, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, false, disabled); err != nil || len(got) != 0 {
 		t.Errorf("disable_protection: got %v, %v; want nothing", got, err)
 	}
 }
@@ -756,9 +758,13 @@ func TestSetupCommonDirProtection_WorktreeSubmoduleGitDirs(t *testing.T) {
 	if !isRealDir(filepath.Join(common, gitDir)) {
 		t.Skipf("git did not create %s", gitDir)
 	}
+	layout, err := ResolveGitWorktree(wt)
+	if err != nil || layout == nil {
+		t.Fatalf("ResolveGitWorktree = %v, %v", layout, err)
+	}
 
 	dev := &batchDevices{}
-	protected, err := SetupCommonDirProtection(dev, common, false, false, nil)
+	protected, err := SetupCommonDirProtection(dev, layout, wt, false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -776,9 +782,11 @@ func TestSetupCommonDirProtection_WorktreeSubmoduleGitDirs(t *testing.T) {
 	}
 }
 
-// Every linked worktree's submodule git dirs are covered, nested modules
-// included; writable_hooks and writable_paths apply, and a symlinked
-// worktree modules dir is skipped with nothing created through it.
+// The own worktree's submodule git dirs are covered per file, nested modules
+// included; a sibling worktree's admin dir is mounted read-only as a whole
+// dir instead, its submodule git dirs included. writable_hooks and
+// writable_paths apply to the per-file entries, and a symlinked worktree
+// modules dir is skipped with nothing created through it.
 func TestSetupCommonDirProtection_WorktreeSubmoduleNestedAndSymlinks(t *testing.T) {
 	common := t.TempDir()
 	mkGitDir(t, common, ".")
@@ -795,16 +803,27 @@ func TestSetupCommonDirProtection_WorktreeSubmoduleNestedAndSymlinks(t *testing.
 	if err := os.Symlink(filepath.Join(outside, "mods"), filepath.Join(common, "worktrees", "linked", "modules")); err != nil {
 		t.Fatal(err)
 	}
+	layout := &GitWorktreeLayout{GitDir: filepath.Join(common, "worktrees", "wt"), CommonDir: common}
 
-	protected, err := SetupCommonDirProtection(&batchDevices{}, common, false, false, nil)
+	protected, err := SetupCommonDirProtection(&batchDevices{}, layout, t.TempDir(), false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, gitDir := range []string{"worktrees/wt/modules/a", "worktrees/wt/modules/a/modules/b", "worktrees/other/modules/c", "modules/s/worktrees/w/modules/d"} {
+	for _, gitDir := range []string{"worktrees/wt/modules/a", "worktrees/wt/modules/a/modules/b", "modules/s/worktrees/w/modules/d"} {
 		for _, rel := range gitDirEntries(gitDir) {
 			if !slices.Contains(protected, rel) {
 				t.Errorf("%s not protected; got %v", rel, protected)
 			}
+		}
+	}
+	for _, rel := range []string{"worktrees/other", "worktrees/linked"} {
+		if !slices.Contains(protected, rel) {
+			t.Errorf("sibling admin dir %s not protected as a whole dir; got %v", rel, protected)
+		}
+	}
+	for _, p := range protected {
+		if strings.HasPrefix(p, "worktrees/other/") || strings.HasPrefix(p, "worktrees/linked/") {
+			t.Errorf("%s is below a read-only sibling dir and must not be listed; got %v", p, protected)
 		}
 	}
 	for _, p := range protected {
@@ -817,9 +836,14 @@ func TestSetupCommonDirProtection_WorktreeSubmoduleNestedAndSymlinks(t *testing.
 			t.Errorf("%s created through a symlink: %v", rel, err)
 		}
 	}
+	for _, rel := range []string{"worktrees/other/config.worktree", "worktrees/linked/config.worktree"} {
+		if _, err := os.Lstat(filepath.Join(common, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s created in a read-only sibling dir: %v", rel, err)
+		}
+	}
 
 	sec := &config.SecurityConfig{WritablePaths: []string{"worktrees/wt/modules/a/config"}}
-	protected, err = SetupCommonDirProtection(&batchDevices{}, common, false, true, sec)
+	protected, err = SetupCommonDirProtection(&batchDevices{}, layout, t.TempDir(), false, true, sec)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -858,7 +882,7 @@ func TestSetupCommonDirProtection_MountFailureFailsClosed(t *testing.T) {
 
 	for _, batch := range []bool{true, false} {
 		dev, f := newTakenDevices(batch, bad)
-		_, err := SetupCommonDirProtection(dev, common, false, false, nil)
+		_, err := SetupCommonDirProtection(dev, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, false, nil)
 		if !errors.Is(err, ErrProtectFailed) || !strings.Contains(err.Error(), bad+": More than one disk device uses the same path") {
 			t.Errorf("batch=%v: want ErrProtectFailed naming %s, got %v", batch, bad, err)
 		}
@@ -897,5 +921,373 @@ func TestForeignCommonDir_SymlinkedWorkspaceNamesItself(t *testing.T) {
 	}
 	if target, foreign := foreignCommonDir(filepath.Join(link, ".git")); foreign {
 		t.Errorf("commondir . through a symlinked workspace must not be foreign, got %q", target)
+	}
+}
+
+// Each linked worktree admin dir under the common dir keeps the per-file sinks
+// when it is the workspace's own, its checkout resolves at or below the
+// workspace, or writable_paths opts it out; every other one is mounted
+// read-only as a whole dir, because its checkout is not in the container and
+// git would prune it.
+func TestSetupCommonDirProtection_SiblingAdminDirs(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	main := filepath.Join(dir, "main")
+	gitCmd(t, dir, "init", "-q", main)
+	gitCmd(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	ws := filepath.Join(dir, "wt")
+	gitCmd(t, main, "worktree", "add", "-q", ws, "-b", "br")
+	layout, err := ResolveGitWorktree(ws)
+	if err != nil || layout == nil {
+		t.Fatalf("ResolveGitWorktree = %v, %v", layout, err)
+	}
+	common := layout.CommonDir
+	if err := os.MkdirAll(filepath.Join(ws, "subwt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "elsewhere", "checkout"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "elsewhere"), filepath.Join(ws, "outlink")); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	sibRel := filepath.Join("worktrees", "sib")
+	relGitdir, err := filepath.Rel(filepath.Join(common, sibRel), filepath.Join(ws, "subwt", ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		gitdir    string // content of the sib gitdir file; "" = no file
+		workspace string
+		writable  []string
+		perFile   bool
+		cfgWt     bool // config.worktree protected per file
+	}{
+		{"checkout below workspace", filepath.Join(ws, "subwt", ".git"), ws, nil, true, true},
+		{"checkout below workspace, gone", filepath.Join(ws, "gone", ".git"), ws, nil, true, true},
+		{"relative gitdir below workspace", relGitdir, ws, nil, true, true},
+		{"symlinked workspace", filepath.Join(ws, "subwt", ".git"), link, nil, true, true},
+		{"symlink out of the workspace", filepath.Join(ws, "outlink", ".git"), ws, nil, false, false},
+		{"lookalike prefix", filepath.Join(dir, "wt-b", "sub", ".git"), ws, nil, false, false},
+		{"checkout elsewhere", filepath.Join(dir, "elsewhere", "checkout", ".git"), ws, nil, false, false},
+		{"checkout gone", filepath.Join(dir, "deleted", ".git"), ws, nil, false, false},
+		{"container path", "/workspace/subwt/.git", ws, nil, false, false},
+		{"no gitdir file", "", ws, nil, false, false},
+		{"empty gitdir file", "\n", ws, nil, false, false},
+		{"writable_paths names the dir", filepath.Join(dir, "elsewhere", "checkout", ".git"), ws, []string{"worktrees/sib"}, true, true},
+		{"writable_paths names a file below", filepath.Join(dir, "elsewhere", "checkout", ".git"), ws, []string{filepath.Join("worktrees", "sib", "config.worktree")}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sib := filepath.Join(common, sibRel)
+			if err := os.MkdirAll(sib, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sib, "commondir"), []byte("../..\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.gitdir != "" {
+				if err := os.WriteFile(filepath.Join(sib, "gitdir"), []byte(tc.gitdir+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { os.RemoveAll(sib) })
+
+			var sec *config.SecurityConfig
+			if tc.writable != nil {
+				sec = &config.SecurityConfig{WritablePaths: tc.writable}
+			}
+			dev := &recordingDevices{}
+			protected, err := SetupCommonDirProtection(dev, layout, tc.workspace, false, false, sec)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			cfgWtRel := filepath.Join(sibRel, "config.worktree")
+			cdRel := filepath.Join(sibRel, "commondir")
+			if tc.perFile {
+				if slices.Contains(protected, sibRel) {
+					t.Errorf("sibling mounted as a whole dir; want per-file sinks; got %v", protected)
+				}
+				if !slices.Contains(protected, cdRel) {
+					t.Errorf("%s not protected; got %v", cdRel, protected)
+				}
+				if got := slices.Contains(protected, cfgWtRel); got != tc.cfgWt {
+					t.Errorf("%s protected = %v, want %v; got %v", cfgWtRel, got, tc.cfgWt, protected)
+				}
+				return
+			}
+			if !slices.Contains(protected, sibRel) {
+				t.Errorf("sibling admin dir not mounted read-only as a whole; got %v", protected)
+			}
+			path := filepath.Join(common, sibRel)
+			if !slices.ContainsFunc(dev.mounts, func(m mountedDevice) bool { return m.path == path && m.readonly }) {
+				t.Errorf("expected a read-only mount at %s, got %v", path, dev.mounts)
+			}
+			for _, rel := range []string{cfgWtRel, cdRel} {
+				if slices.Contains(protected, rel) {
+					t.Errorf("%s must not be listed below a read-only sibling dir; got %v", rel, protected)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(common, cfgWtRel)); !os.IsNotExist(err) {
+				t.Errorf("%s created inside the read-only sibling: %v", cfgWtRel, err)
+			}
+		})
+	}
+
+	// The workspace's own admin dir keeps the per-file sinks.
+	ownRel, err := filepath.Rel(common, layout.GitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected, err := SetupCommonDirProtection(&recordingDevices{}, layout, ws, false, false, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if slices.Contains(protected, ownRel) || !slices.Contains(protected, filepath.Join(ownRel, "config.worktree")) {
+		t.Errorf("own admin dir = %v, want per-file sinks", protected)
+	}
+}
+
+// A sibling admin dir whose gitdir file cannot be read is mounted read-only.
+func TestSetupCommonDirProtection_SiblingUnreadableGitdir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	main := filepath.Join(dir, "main")
+	gitCmd(t, dir, "init", "-q", main)
+	gitCmd(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	ws := filepath.Join(dir, "wt")
+	gitCmd(t, main, "worktree", "add", "-q", ws, "-b", "br")
+	layout, err := ResolveGitWorktree(ws)
+	if err != nil || layout == nil {
+		t.Fatalf("ResolveGitWorktree = %v, %v", layout, err)
+	}
+	sib := filepath.Join(layout.CommonDir, "worktrees", "sib")
+	if err := os.MkdirAll(sib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitdir := filepath.Join(sib, "gitdir")
+	if err := os.WriteFile(gitdir, []byte(filepath.Join(ws, "subwt", ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gitdir, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	protected, err := SetupCommonDirProtection(&recordingDevices{}, layout, ws, false, false, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(protected, filepath.Join("worktrees", "sib")) {
+		t.Errorf("unreadable gitdir must give a read-only dir mount; got %v", protected)
+	}
+}
+
+// A symlinked worktrees dir keeps the per-file handling: no whole-dir mount
+// follows the link out of the common dir, and nothing is mounted or created
+// below the link.
+func TestSetupCommonDirProtection_SymlinkedWorktreesDir(t *testing.T) {
+	common := t.TempDir()
+	mkGitDir(t, common, ".")
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "sib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(common, "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+
+	protected, err := SetupCommonDirProtection(&recordingDevices{}, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, false, nil)
+	if err == nil {
+		t.Fatalf("want the per-file sink refused below the symlink, got %v", protected)
+	}
+	if errors.Is(err, ErrProtectFailed) {
+		t.Fatalf("a refused sink must not fail closed: %v", err)
+	}
+	for _, p := range protected {
+		if strings.HasPrefix(p, "worktrees"+string(filepath.Separator)) {
+			t.Errorf("%s mounted through a symlinked worktrees dir; got %v", p, protected)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "sib", "config.worktree")); !os.IsNotExist(err) {
+		t.Errorf("config.worktree created through the symlink: %v", err)
+	}
+}
+
+// A submodule git dir inside a read-only sibling admin dir is covered by the
+// dir mount: one device, nothing materialized below it. A foreign commondir
+// there is still reported.
+func TestSetupCommonDirProtection_SiblingSubmoduleDirs(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	main := filepath.Join(dir, "main")
+	gitCmd(t, dir, "init", "-q", main)
+	gitCmd(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	ws := filepath.Join(dir, "wt")
+	gitCmd(t, main, "worktree", "add", "-q", ws, "-b", "br")
+	layout, err := ResolveGitWorktree(ws)
+	if err != nil || layout == nil {
+		t.Fatalf("ResolveGitWorktree = %v, %v", layout, err)
+	}
+	sib := filepath.Join(layout.CommonDir, "worktrees", "sib")
+	if err := os.MkdirAll(sib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sib, "gitdir"), []byte(filepath.Join(dir, "elsewhere", ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mkGitDir(t, sib, "modules/c")
+	planted := filepath.Join(dir, "planted")
+	if err := os.Mkdir(planted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cdRel := filepath.Join("worktrees", "sib", "modules", "c", "commondir")
+	if err := os.WriteFile(filepath.Join(layout.CommonDir, cdRel), []byte(planted+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dev := &batchDevices{}
+	protected, err := SetupCommonDirProtection(dev, layout, ws, false, false, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(protected, filepath.Join("worktrees", "sib")) {
+		t.Errorf("sibling not mounted as a whole dir; got %v", protected)
+	}
+	for _, p := range protected {
+		if strings.HasPrefix(p, filepath.Join("worktrees", "sib")+string(filepath.Separator)) {
+			t.Errorf("%s listed below a read-only sibling dir; got %v", p, protected)
+		}
+	}
+	for _, rel := range []string{"config.worktree", filepath.Join("info", "attributes")} {
+		if _, err := os.Lstat(filepath.Join(sib, "modules", "c", rel)); !os.IsNotExist(err) {
+			t.Errorf("modules/c/%s materialized below a read-only sibling dir: %v", rel, err)
+		}
+	}
+
+	if w := commonDirWarnings(t, ws, layout); len(w) != 1 || !strings.Contains(w[0], filepath.Join(layout.CommonDir, cdRel)+" -> "+planted) {
+		t.Errorf("warnings = %q, want one naming %s -> %s", w, cdRel, planted)
+	}
+}
+
+// A sibling admin dir that cannot be mounted fails closed with an error
+// naming it.
+func TestSetupCommonDirProtection_SiblingMountFailureFailsClosed(t *testing.T) {
+	common := t.TempDir()
+	mkGitDir(t, common, ".")
+	sib := filepath.Join(common, "worktrees", "sib")
+	if err := os.MkdirAll(sib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dev, _ := newTakenDevices(true, sib)
+	_, err := SetupCommonDirProtection(dev, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, false, nil)
+	if !errors.Is(err, ErrProtectFailed) || !strings.Contains(err.Error(), sib+": More than one disk device uses the same path") {
+		t.Errorf("want ErrProtectFailed naming %s, got %v", sib, err)
+	}
+}
+
+// A sibling admin dir that vanished after the scan is refused, not recreated
+// on the host.
+func TestPrepareCommonDirSink_VanishedSiblingNotRecreated(t *testing.T) {
+	common := t.TempDir()
+	s := commonDirSink{rel: filepath.Join("worktrees", "gone"), isDir: true, mustExist: true}
+	if _, err := prepareCommonDirSink(common, s, false); err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Errorf("want a refusal naming the vanished dir, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(common, "worktrees", "gone")); !os.IsNotExist(err) {
+		t.Errorf("vanished sibling was recreated: %v", err)
+	}
+}
+
+// coi shell mounts a sibling admin dir read-only through the full security
+// setup, and the common-dir paths never join the workspace-relative effective
+// list that drives the host-immutable pass: the host must still be able to
+// write a real sibling's admin dir while the session runs.
+func TestApplySessionSecurity_SiblingAdminDirMounted(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(func() { RemoveImmutable("c1", func(string) {}) })
+	dir := t.TempDir()
+	main := filepath.Join(dir, "main")
+	gitCmd(t, dir, "init", "-q", main)
+	gitCmd(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	ws := filepath.Join(dir, "wt")
+	gitCmd(t, main, "worktree", "add", "-q", ws, "-b", "br")
+	sibWS := filepath.Join(dir, "sib")
+	gitCmd(t, main, "worktree", "add", "-q", sibWS, "-b", "sib")
+	layout, err := ResolveGitWorktree(ws)
+	if err != nil || layout == nil {
+		t.Fatalf("ResolveGitWorktree = %v, %v", layout, err)
+	}
+	sib := filepath.Join(layout.CommonDir, "worktrees", "sib")
+	if err := os.MkdirAll(filepath.Join(ws, ".vscode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs []string
+	rec := &sessionMountRecorder{}
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+	opts.Security.ProtectedPaths = []string{".vscode"}
+	opts.Security.HostImmutable = true
+	effective, _, err := applySessionSecurity(rec, opts, "/workspace", false, layout, false, "c1", NestedGitScan{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(rec.paths, sib) {
+		t.Errorf("sibling admin dir %s not mounted; got %v", sib, rec.paths)
+	}
+	// The rw parent pin of the per-file layout also mounts the dir path: only a
+	// single mount there, read-only, is the whole-dir protection.
+	var at, ro int
+	for _, d := range rec.devices {
+		if d.Path == sib {
+			at++
+			if d.Readonly {
+				ro++
+			}
+		}
+	}
+	if at != 1 || ro != 1 {
+		t.Errorf("sibling admin dir %s: %d mounts, %d read-only; want one read-only mount", sib, at, ro)
+	}
+	if !slices.Equal(effective, []string{".vscode"}) {
+		t.Errorf("effective = %v, want [.vscode]", effective)
+	}
+	if !slices.Contains(logs, "Host-side immutable protection applied: 1") {
+		t.Skip("CAP_LINUX_IMMUTABLE not available: the immutable flags were never set")
+	}
+	gitCmd(t, sibWS, "commit", "-q", "--allow-empty", "-m", "host-commit")
+}
+
+// The whole-dir sink of a sibling admin dir is marked mustExist: a dir that
+// vanishes before the mount is refused, never synthesized on the host.
+func TestCommonDirSinks_SiblingDirSinkMustExist(t *testing.T) {
+	common := t.TempDir()
+	mkGitDir(t, common, ".")
+	sibRel := filepath.Join("worktrees", "sib")
+	if err := os.MkdirAll(filepath.Join(common, sibRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sinks := commonDirSinks(&GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, nil)
+	i := slices.IndexFunc(sinks, func(s commonDirSink) bool { return s.rel == sibRel })
+	if i < 0 {
+		t.Fatalf("no sink for %s; got %v", sibRel, sinks)
+	}
+	if s := sinks[i]; !s.isDir || !s.mustExist {
+		t.Errorf("sibling sink = %+v; want a mustExist dir sink", s)
 	}
 }

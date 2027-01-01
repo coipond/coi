@@ -56,19 +56,23 @@ type runState struct {
 	// all disk devices are attached by the launch phase's pre-start hook; only
 	// the wasRestarted reuse path resolves containerWorkspace later, in
 	// configure-container)
-	mgr                container.ContainerManager
-	wasRestarted       bool
-	useShift           bool                       // resolved by the launch phase's UID-mapping pre-start hook
-	rawIdmapActive     bool                       // true when the container uses raw.idmap (mutually exclusive with per-device shift, #604)
-	containerWorkspace string                     // in-container workspace path
-	gitWorktree        *session.GitWorktreeLayout // external git dirs for a worktree checkout (#533), nil otherwise
-	mountConfig        *session.MountConfig       // trust-gated
-	socketConfig       *session.SocketConfig      // trust-gated
-	credentialConfig   *session.CredentialConfig  // trust-gated [[credentials]] to seed (#726 follow-up)
-	copiedCredentials  []session.CredentialEntry  // [[credentials]] copied, recorded in the copy manifest by the timezone exec
-	portConfig         *session.PortConfig        // trust-gated [[ports]] to publish (#558)
-	slot               int                        // resolved slot number (for port allocation)
-	resolvedPorts      []session.PublishedPort    // preflighted port plan (see session.ResolvePorts)
+	mgr          container.ContainerManager
+	wasRestarted bool
+	// worktreeGCEnvFolded is set when the launch's device PATCH carried the
+	// git reflog-expiry env decision; configure-container then skips the
+	// separate reconcile after the start.
+	worktreeGCEnvFolded bool
+	useShift            bool                       // resolved by the launch phase's UID-mapping pre-start hook
+	rawIdmapActive      bool                       // true when the container uses raw.idmap (mutually exclusive with per-device shift, #604)
+	containerWorkspace  string                     // in-container workspace path
+	gitWorktree         *session.GitWorktreeLayout // external git dirs for a worktree checkout (#533), nil otherwise
+	mountConfig         *session.MountConfig       // trust-gated
+	socketConfig        *session.SocketConfig      // trust-gated
+	credentialConfig    *session.CredentialConfig  // trust-gated [[credentials]] to seed (#726 follow-up)
+	copiedCredentials   []session.CredentialEntry  // [[credentials]] copied, recorded in the copy manifest by the timezone exec
+	portConfig          *session.PortConfig        // trust-gated [[ports]] to publish (#558)
+	slot                int                        // resolved slot number (for port allocation)
+	resolvedPorts       []session.PublishedPort    // preflighted port plan (see session.ResolvePorts)
 
 	// After apply-network
 	socketEnv map[string]string
@@ -396,7 +400,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				s.containerWorkspace = a.resolveContainerWorkspacePath(s.absWorkspace, layout != nil)
 				defer timing.Start(timing.CatStep, "apply-workspace-mounts")()
-				return a.applyWorkspaceMounts(mgr, s.containerName, s.absWorkspace, &s.containerWorkspace, s.mountConfig, s.useShift, s.rawIdmapActive, false, layout, s.nestedGitScan)
+				folded, err := a.applyWorkspaceMounts(mgr, s.containerName, s.absWorkspace, &s.containerWorkspace, s.mountConfig, s.useShift, s.rawIdmapActive, false, layout, s.nestedGitScan)
+				s.worktreeGCEnvFolded = folded
+				return err
 			}
 
 			// preRestart reconciles a REUSED persistent container's security devices
@@ -659,6 +665,12 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// Layer 1: pin GIT_AUTHOR_*/GIT_COMMITTER_* container-level env so a
 			// `-c user.*` override loses; no-op / unset when identity isn't locked.
 			session.ApplyGitIdentityContainerEnv(ctx, s.containerName, gitID, identityLock, logFn)
+			// The git reflog-expiry keys when this container mounts sibling
+			// worktree admin dirs read-only (no-op and unset otherwise); the
+			// launch's device PATCH already carried the decision when folded.
+			if !s.worktreeGCEnvFolded {
+				session.ApplyWorktreeGCEnv(ctx, s.containerName, logFn)
+			}
 			// Claude source-level layer for the same policy
 			// (empty commit/PR attribution via managed settings) — it also covers
 			// the hook's two blind spots (local core.hooksPath repos, commits

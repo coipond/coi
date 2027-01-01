@@ -1080,6 +1080,10 @@ func TestBuildGrants_FallbackWorktreeProtections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sib := filepath.Join(common, "worktrees", "sib")
+	if err := os.MkdirAll(sib, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	st := &setupState{
 		opts:   SetupOptions{WorkspacePath: wt},
@@ -1091,6 +1095,7 @@ func TestBuildGrants_FallbackWorktreeProtections(t *testing.T) {
 		filepath.Join(common, "hooks"), filepath.Join(common, "config"),
 		filepath.Join(common, "info", "attributes"), filepath.Join(common, "worktrees", "wt", "config.worktree"),
 		filepath.Join(common, "commondir"), filepath.Join(common, "worktrees", "wt", "commondir"),
+		sib,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("fallback protected = %v, missing %s", g.Protected, want)

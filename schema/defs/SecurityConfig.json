@@ -16,7 +16,7 @@
     "writable_paths": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Workspace-relative paths to REMOVE from the effective protected set (e.g. to let a tool manage its own settings file). A protection downgrade, so it is honored only from trusted-scope config (~/.coi/config.toml or $COI_CONFIG), never from an untrusted project config."
+      "description": "Workspace-relative paths to REMOVE from the effective protected set (e.g. to let a tool manage its own settings file). For a linked-worktree checkout, also honored relative to the external git common dir: \"worktrees/<name>\", or any path below it, keeps that admin dir writable except its config.worktree and commondir, which need entries of their own. A protection downgrade, so it is honored only from trusted-scope config (~/.coi/config.toml or $COI_CONFIG), never from an untrusted project config."
     },
     "secret_paths": {
       "type": "array",

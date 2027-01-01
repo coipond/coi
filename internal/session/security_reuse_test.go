@@ -257,3 +257,119 @@ func mkdirAll(t *testing.T, p string) {
 		t.Fatal(err)
 	}
 }
+
+// A container an older coi set up holds a sibling admin dir's per-file gitc-
+// devices and a rw pin on the dir itself; the whole-dir device now takes that
+// path, so the old devices must go before it is added.
+func TestSecurityDeviceReconciler_SiblingDirReplacesOldFileDevices(t *testing.T) {
+	common := t.TempDir()
+	mkGitDir(t, common, ".")
+	sib := filepath.Join(common, "worktrees", "sib")
+	mkdirAll(t, sib)
+	cfgWt := filepath.Join(sib, "config.worktree")
+	cd := filepath.Join(sib, "commondir")
+	if err := os.WriteFile(cfgWt, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cd, []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldCfg := commonDirDeviceName(filepath.Join("worktrees", "sib", "config.worktree"))
+	oldCd := commonDirDeviceName(filepath.Join("worktrees", "sib", "commondir"))
+	oldPin := pinDeviceName(sib)
+	m := &reusedIncusLike{
+		incusLikeManager: incusLikeManager{paths: map[string]string{oldCfg: cfgWt, oldCd: cd, oldPin: sib}},
+		sources:          map[string]string{oldCfg: cfgWt, oldCd: cd, oldPin: sib},
+	}
+	r := NewSecurityDeviceReconciler(m, func(string) {})
+
+	if _, err := SetupCommonDirProtection(r, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, false, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r.Finish()
+
+	newDir := commonDirDeviceName(filepath.Join("worktrees", "sib"))
+	if m.paths[newDir] != sib {
+		t.Errorf("whole-dir device %s not on %s, devices %v", newDir, sib, m.paths)
+	}
+	n := 0
+	for _, p := range m.paths {
+		if p == sib {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("want exactly one device on %s, got %v", sib, m.paths)
+	}
+	for _, old := range []string{oldCfg, oldCd, oldPin} {
+		if _, ok := m.paths[old]; ok {
+			t.Errorf("old device %s kept, devices %v", old, m.paths)
+		}
+	}
+}
+
+// The reverse move: a container set up with the whole-dir device on an admin
+// dir that is now the workspace's own; the per-file devices and the rw pin
+// take over, and the old dir device must go before the pin is added there.
+func TestSecurityDeviceReconciler_OwnAdminDirReplacesOldDirDevice(t *testing.T) {
+	common := t.TempDir()
+	mkGitDir(t, common, ".")
+	sib := filepath.Join(common, "worktrees", "sib")
+	mkdirAll(t, sib)
+	oldDir := commonDirDeviceName(filepath.Join("worktrees", "sib"))
+	m := &reusedIncusLike{
+		incusLikeManager: incusLikeManager{paths: map[string]string{oldDir: sib}},
+		sources:          map[string]string{oldDir: sib},
+	}
+	r := NewSecurityDeviceReconciler(m, func(string) {})
+
+	if _, err := SetupCommonDirProtection(r, &GitWorktreeLayout{GitDir: sib, CommonDir: common}, t.TempDir(), false, false, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r.Finish()
+
+	if _, ok := m.paths[oldDir]; ok {
+		t.Errorf("old whole-dir device kept, devices %v", m.paths)
+	}
+	if m.paths[pinDeviceName(sib)] != sib {
+		t.Errorf("pin on %s missing, devices %v", sib, m.paths)
+	}
+	cfg := commonDirDeviceName(filepath.Join("worktrees", "sib", "config.worktree"))
+	if m.paths[cfg] != filepath.Join(sib, "config.worktree") {
+		t.Errorf("per-file device %s missing, devices %v", cfg, m.paths)
+	}
+}
+
+// The same migration through the shell's device batch: the removals reach
+// Incus before the added device, so the PATCH never meets a taken path.
+func TestSecurityDeviceReconciler_SiblingDirThroughBatch(t *testing.T) {
+	common := t.TempDir()
+	mkGitDir(t, common, ".")
+	sib := filepath.Join(common, "worktrees", "sib")
+	mkdirAll(t, sib)
+	oldPin := pinDeviceName(sib)
+	f := newBatchFake()
+	f.devices[oldPin] = container.DiskDevice{Source: sib, Path: sib}
+	f.names = append(f.names, oldPin)
+	r := &SecurityDeviceReconciler{ContainerManager: f, existing: map[string]container.DiskDevice{
+		oldPin: f.devices[oldPin],
+	}, wanted: map[string]bool{}, logger: func(string) {}}
+	b := newDeviceBatch(f, func(string) {})
+	r.ContainerManager = b
+
+	if _, err := SetupCommonDirProtection(r, &GitWorktreeLayout{CommonDir: common}, t.TempDir(), false, false, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r.Finish()
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := f.devices[oldPin]; ok {
+		t.Errorf("old pin device kept, devices %v", f.devices)
+	}
+	newDir := commonDirDeviceName(filepath.Join("worktrees", "sib"))
+	if d := f.devices[newDir]; d.Path != sib || !d.Readonly {
+		t.Errorf("whole-dir device %s = %+v, want read-only on %s", newDir, d, sib)
+	}
+}

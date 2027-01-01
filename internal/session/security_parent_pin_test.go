@@ -85,7 +85,8 @@ func TestSetupCommonDirProtection_PinsParentDirs(t *testing.T) {
 	}
 
 	rec := &recordingDevices{}
-	if _, err := SetupCommonDirProtection(rec, common, false, false, nil); err != nil {
+	layout := &GitWorktreeLayout{GitDir: filepath.Join(common, "worktrees", "wt1"), CommonDir: common}
+	if _, err := SetupCommonDirProtection(rec, layout, t.TempDir(), false, false, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 

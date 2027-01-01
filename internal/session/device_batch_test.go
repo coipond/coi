@@ -363,3 +363,98 @@ func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
 		}
 	}
 }
+
+// foldFake adds MountDisksWithConfig to batchFake, recording the folded
+// config and the info the decide callback saw.
+type foldFake struct {
+	batchFake
+	gotCfg   map[string]string
+	gotSeen  bool
+	failFold bool // fail the folded call, so the plain retry path runs
+}
+
+func (f *foldFake) MountDisksWithConfig(mounts []container.DiskMount, decide func(*container.PatchConfigInfo) map[string]string) error {
+	info := &container.PatchConfigInfo{Devices: map[string]map[string]string{}}
+	for n, d := range f.devices {
+		m := map[string]string{"type": "disk", "source": d.Source, "path": d.Path}
+		if d.Readonly {
+			m["readonly"] = "true"
+		}
+		info.Devices[n] = m
+	}
+	f.gotCfg = decide(info)
+	f.gotSeen = true
+	if f.failFold {
+		return errors.New("folded patch rejected")
+	}
+	return f.MountDisks(mounts)
+}
+
+// The batch PATCH carries the git gc env when the container ends up with a
+// read-only sibling admin dir, and MountBatched reports the decision as
+// folded.
+func TestDeviceBatch_FoldsGcEnvIntoPatch(t *testing.T) {
+	f := &foldFake{batchFake: *newBatchFake()}
+	commonName, common := gcTestCommonDevice()
+	sibName, sib := gcTestSiblingDevice(gcTestSibRel)
+	folded, err := MountBatched(f, func(string) {}, func(mgr container.ContainerManager) error {
+		return mgr.(diskBatchMounter).MountDisks([]container.DiskMount{
+			{Name: commonName, Source: common.Source, Path: common.Path},
+			{Name: sibName, Source: sib.Source, Path: sib.Path, Readonly: true},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.gotSeen {
+		t.Fatal("decide never ran")
+	}
+	if len(f.gotCfg) != 6 || f.gotCfg["environment.GIT_CONFIG_COUNT"] != "2" {
+		t.Errorf("folded config = %v", f.gotCfg)
+	}
+	if !folded {
+		t.Error("MountBatched did not report the fold")
+	}
+}
+
+// Without a sibling the PATCH carries no config and the reconciler stays on
+// duty for the clear case.
+func TestDeviceBatch_NoSiblingNoFold(t *testing.T) {
+	f := &foldFake{batchFake: *newBatchFake()}
+	b := newDeviceBatch(f, func(string) {})
+	_ = b.MountDisk("plain", "/src", "/workspace/plain", false, true)
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if f.gotCfg != nil {
+		t.Errorf("no sibling but config folded: %v", f.gotCfg)
+	}
+	if b.gcFolded {
+		t.Error("batch reported a fold it did not make")
+	}
+}
+
+// A refused PATCH that carried config may have been refused for the config:
+// the plain devices-only batch retries and lands the devices in one call
+// (the reconciler then writes the config). Flipping retryPlain to !sentCfg
+// skips that retry and drops to per-device calls, which this pins.
+func TestDeviceBatch_RefusedFoldedPatchRetriesPlain(t *testing.T) {
+	f := &foldFake{batchFake: *newBatchFake(), failFold: true}
+	commonName, common := gcTestCommonDevice()
+	sibName, sib := gcTestSiblingDevice(gcTestSibRel)
+	_, err := MountBatched(f, func(string) {}, func(mgr container.ContainerManager) error {
+		return mgr.(diskBatchMounter).MountDisks([]container.DiskMount{
+			{Name: commonName, Source: common.Source, Path: common.Path},
+			{Name: sibName, Source: sib.Source, Path: sib.Path, Readonly: true},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.gotCfg) == 0 {
+		t.Fatal("the fold sent no config: no plain retry would be owed")
+	}
+	if len(f.patches) != 1 || len(f.patches[0]) != 2 {
+		t.Errorf("want one plain batch retry carrying both devices, got %v", f.patches)
+	}
+}

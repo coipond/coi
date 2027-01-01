@@ -635,7 +635,7 @@ func TestApplyWorkspaceMounts_FreshContainerIsOnePatch(t *testing.T) {
 	cfg.Security.HostImmutable = &off
 	cwp := "/workspace"
 
-	err := (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-fresh"), "awm-fresh", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
+	_, err := (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-fresh"), "awm-fresh", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,7 +671,7 @@ func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
 
 	var err error
 	stderr := captureOutput(t, &os.Stderr, func() {
-		err = (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-refused"), "awm-refused", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
+		_, err = (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-refused"), "awm-refused", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
 	})
 	if !errors.Is(err, session.ErrProtectFailed) {
 		t.Fatalf("want ErrProtectFailed, got %v", err)

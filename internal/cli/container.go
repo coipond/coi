@@ -609,6 +609,10 @@ Examples:
 			}
 
 			env := parseExecEnv(envVars)
+			// --env GIT_CONFIG_COUNT would replace the container-level one
+			// coi set for the sibling worktrees; fold coi's entries in so
+			// neither side is silently lost.
+			session.MergeWorktreeGCEnv(cmd.Context(), containerName, env)
 
 			opts := container.ExecCommandOptions{
 				Cwd: cwd,
@@ -658,6 +662,10 @@ Examples:
 		}
 
 		env := parseExecEnv(envVars)
+		// --env GIT_CONFIG_COUNT would replace the container-level one coi
+		// set for the sibling worktrees; fold coi's entries in so neither
+		// side is silently lost.
+		session.MergeWorktreeGCEnv(cmd.Context(), containerName, env)
 
 		opts := container.ExecCommandOptions{
 			Cwd:         cwd,
