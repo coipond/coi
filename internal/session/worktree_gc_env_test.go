@@ -519,8 +519,10 @@ func TestWorktreeGCEnvPatchConfig(t *testing.T) {
 		},
 		{
 			"a non-disk device at a sibling path is not a sibling mount",
-			map[string]map[string]string{commonName: gcTestAPI(common),
-				sibName: {"type": "proxy", "listen": "x", "path": sib.Path, "readonly": "true"}},
+			map[string]map[string]string{
+				commonName: gcTestAPI(common),
+				sibName:    {"type": "proxy", "listen": "x", "path": sib.Path, "readonly": "true"},
+			},
 			nil, nil, nil, false, false, false,
 		},
 	}
