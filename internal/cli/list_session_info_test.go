@@ -174,8 +174,15 @@ func TestListActiveContainers_ReadsSessionKeys(t *testing.T) {
 	listJSON := `[{"name":"coi-aaaaaaaa-1","status":"Running","config":{"` +
 		session.WorkspaceConfigKey + `":"/home/u/proj","` + "user.coi.persistent" + `":"true","` +
 		container.ManagedConfigKey + `":"true"}},{"name":"coi-bbbbbbbb-1","status":"Stopped","config":{"` +
-		container.StateReasonConfigKey + `":"max_duration","` + container.StateReasonAtConfigKey + `":"2026-11-28T03:00:00Z"}},` +
-		`{"name":"coi-cccccccc-1","status":"Running","config":{"` + "user.coi.persistent" + `":"false"}}]`
+		container.StateReasonConfigKey + `":"max_duration","` + container.StateReasonAtConfigKey + `":"2026-11-28T03:00:00Z","` +
+		container.SecretsRehiddenAtConfigKey + `":"2026-11-28T02:00:00Z"}},` +
+		`{"name":"coi-cccccccc-1","status":"Running","config":{"` + "user.coi.persistent" + `":"false"}},` +
+		`{"name":"coi-dddddddd-1","status":"Frozen","config":{"` + container.StateReasonConfigKey + `":"secret_paths","` +
+		container.SecretsRehiddenAtConfigKey + `":"2026-11-28T02:00:00Z"}},` +
+		`{"name":"coi-eeeeeeee-1","status":"Frozen","config":{"` + container.StateReasonConfigKey + `":"user","` +
+		container.SecretsRehiddenAtConfigKey + `":"2026-11-28T02:00:00Z"}},` +
+		`{"name":"coi-ffffffff-1","status":"Running","config":{"` + container.StateReasonConfigKey + `":"secret_paths","` +
+		container.SecretsRehiddenAtConfigKey + `":"2026-11-28T02:00:00Z"}}]`
 	if err := os.WriteFile(filepath.Join(dir, "list.json"), []byte(listJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -189,14 +196,23 @@ func TestListActiveContainers_ReadsSessionKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 {
-		t.Fatalf("got %d containers, want 3: %+v", len(got), got)
+	if len(got) != 6 {
+		t.Fatalf("got %d containers, want 6: %+v", len(got), got)
 	}
 	if c := got[0]; c.Workspace != "/home/u/proj" || !c.Persistent || !c.PersistentSet || !c.Managed {
 		t.Errorf("keyed container = %+v; want workspace, persistent, both keys set", c)
 	}
 	if c := got[1]; c.Workspace != "" || c.Persistent || c.PersistentSet || c.Managed {
 		t.Errorf("keyless container = %+v; want no session keys", c)
+	}
+	if got[0].SecretsRehiddenAt != "" || got[1].SecretsRehiddenAt != "2026-11-28T02:00:00Z" {
+		t.Errorf("SecretsRehiddenAt = %q and %q; want only the second set", got[0].SecretsRehiddenAt, got[1].SecretsRehiddenAt)
+	}
+	if got[3].SecretsRehiddenAt != "" {
+		t.Error("a container frozen because a mask could not be set again is listed as hidden again")
+	}
+	if got[4].SecretsRehiddenAt == "" || got[5].SecretsRehiddenAt == "" {
+		t.Error("SecretsRehiddenAt missing on a container that is not frozen for a missing mask")
 	}
 	if c := got[1]; c.StateReason != "max_duration" || c.StateReasonAt != "2026-11-28T03:00:00Z" {
 		t.Errorf("stopped container reason = %q at %q; want max_duration at 2026-11-28T03:00:00Z", c.StateReason, c.StateReasonAt)

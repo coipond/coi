@@ -148,6 +148,9 @@ type SetupResult struct {
 	Timezone               string            // Resolved timezone applied to the container (empty = UTC)
 	HasImmutableProtection bool              // True if host-side immutable attribute was applied to protected paths
 	Grants                 *Grants           // Effective reach of the session, for the startup report
+	// SecurityAppliedAt is when Setup had applied the security mounts, just
+	// before it started the container. Zero when it reused a running one.
+	SecurityAppliedAt time.Time
 	// Undo reverses this Setup's container start: it removes a created
 	// container, stops a restarted or persistent one, and clears the
 	// host-side immutable flags. A caller step that fails after Setup
@@ -642,6 +645,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	if err := batch.Flush(); err != nil {
 		return err
 	}
+	result.SecurityAppliedAt = time.Now()
 	// Reuse gets the same start fallbacks as a fresh launch and as
 	// run's persistent reuse (internal/cli/run.go): a persistent
 	// container may carry security.idmap.isolated, and its disk devices
@@ -838,6 +842,7 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	if err := batch.Flush(); err != nil {
 		return err
 	}
+	result.SecurityAppliedAt = time.Now()
 
 	// Root disk limits before starting; the instance limits rode on init.
 	if opts.LimitsConfig.HasAny() {

@@ -10,6 +10,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -27,6 +28,10 @@ container, and applies the policy the container's session saved. With no
 saved policy, the container resumes only when a complete policy is
 verifiably in place; otherwise, or when the policy cannot be enforced, the
 container is left frozen and coi exits with an error.
+
+A coi container also resumes only with its [security] secret_paths files
+hidden: this command sets their masks again first, and leaves the container
+frozen if that fails.
 
 Examples:
   coi unfreeze coi-abc123-1    # Unfreeze a specific frozen container
@@ -60,8 +65,8 @@ var policyIntact = network.PolicyIntact
 // var so tests can pin the answer.
 var nftUsable = network.NftUsable
 
-// unfreezeContainer resumes one frozen container under its network policy
-// (see resumeFrozenContainer).
+// unfreezeContainer resumes one frozen container with its secret_paths files
+// hidden and under its network policy (see resumeFrozenContainer).
 func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	// Check if container exists and is frozen
 	status, err := getContainerStatus(name)
@@ -73,11 +78,13 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
 
+	// Read with the masks, before the resume drops the config cache.
+	reasonKeys := container.StateReasonKeysSet(context.Background(), name)
 	if err := a.resumeFrozenContainer(cmd, name); err != nil {
 		return fmt.Errorf("failed to unfreeze container: %w", err)
 	}
 
-	if err := container.ClearStateReason(context.Background(), name); err != nil {
+	if err := container.UnsetStateReasonKeys(context.Background(), name, reasonKeys); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
 	}
 
@@ -96,9 +103,16 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 // (an older coi or a non-session container) the resume proceeds only on a
 // verifiably complete policy; with a policy nft cannot enforce the container
 // would run unfiltered: either way the container stays frozen and the error
-// names the cause and the way out. Containers outside coi's naming scheme
-// are resumed as they are. The caller names the command in the error.
+// names the cause and the way out. Its secret_paths masks are set again first
+// (rehideBeforeResume). Containers outside coi's naming scheme are resumed as
+// they are. The caller names the command in the error.
 func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string) error {
+	if isCoiContainerName(name) {
+		if err := rehideBeforeResume(name); err != nil {
+			return err
+		}
+	}
+
 	// The veth exists while the container is frozen, so a missing policy can
 	// start being rebuilt before the resume: the container never runs
 	// unfiltered. An intact policy is not touched — re-applying anything
@@ -147,6 +161,19 @@ func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string) error {
 			}
 			return fmt.Errorf("failed to apply network isolation, container left frozen: %v", err)
 		}
+	}
+	return nil
+}
+
+// rehideBeforeResume sets the secret_paths masks of the frozen container name
+// again: the host may have replaced a file since. On an error the container
+// must stay frozen.
+func rehideBeforeResume(name string) error {
+	if !container.HasSecretMasks(name) {
+		return nil
+	}
+	if err := session.RehideSecrets(name); err != nil {
+		return fmt.Errorf("container %s stays frozen, its secret_paths files could not be hidden: %w", name, err)
 	}
 	return nil
 }

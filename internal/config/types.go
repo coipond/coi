@@ -527,7 +527,9 @@ type SecurityConfig struct {
 	// contained agent can neither read its contents nor modify it (e.g.
 	// [".env", "*.pem", "secrets/**"]). The host file is left untouched. Unlike
 	// protected_paths (read-only, but contents stay readable), this hides
-	// contents — repo-local secret read-exfil + tamper protection. Purely
+	// contents — repo-local secret read-exfil + tamper protection. A file the
+	// host replaces while the container runs is masked again, and may be
+	// readable until then; if that fails the container is frozen. Purely
 	// additive, so it is honored from any scope and merges as a union: an
 	// untrusted project config can only ADD denies, never remove them.
 	SecretPaths []string `toml:"secret_paths"`
