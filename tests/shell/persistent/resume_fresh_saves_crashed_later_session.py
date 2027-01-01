@@ -14,8 +14,8 @@ coi still handles the tool's real config dir):
 Flow:
   1. memory = "fresh", persistent; start session 1, plant memory, power off
      (saved)
-  2. plain coi shell = session 2: plant newer memory, kill coi (no save),
-     stop the container
+  2. plain coi shell = session 2: one message, plant newer memory, kill coi
+     (no save), stop the container
   3. --resume=<session 1>: session 2's memory saved into session 2, session
      1's memory restored; power off
   4. --resume=<session 2>: its saved memory restored
@@ -34,9 +34,12 @@ from support.helpers import (
     exit_tool_to_bash,
     leave_session,
     memory_tools,
+    send_prompt,
     spawn_shell_ready,
     wait_for,
     wait_for_container_stopped,
+    wait_for_text_in_monitor,
+    with_live_screen,
     write_trusted_coi_config,
 )
 
@@ -91,6 +94,12 @@ def test_resume_fresh_saves_crashed_later_session(
             f"the later session never recorded itself: {session_dirs()}"
         )
         later_session = next(s for s in session_dirs() if s != first_session)
+        # A session that never got a message writes no transcript, and claude
+        # then has nothing to resume once the saved memory is restored.
+        with with_live_screen(child) as monitor:
+            send_prompt(child, "session 2 message")
+            responded = wait_for_text_in_monitor(monitor, "session 2 message-BACK", timeout=30)
+            assert responded, "the fake tool on the later session should respond"
         rc, out = exec_in(coi_binary, container, f"echo {NEW} > {memory}", user=1000)
         assert rc == 0, f"planting the newer memory failed: {out}"
         child.kill(signal.SIGKILL)  # coi dies: the later session is never saved
