@@ -1258,24 +1258,34 @@ func TestReadEventsJudgesAccountTools(t *testing.T) {
 		t.Error("the shadow close after another file's close was not exempt")
 	}
 
-	// A read-only close ends the record: the write close that follows is
-	// judged on its own, and a tool that has exited by then is not exempt.
+	// A read-only close ends the record and is consumed in readEvents:
+	// its fd is closed and nothing is forwarded. The write close that
+	// follows is judged on its own, and a tool that has exited by then
+	// is not exempt.
 	mk(4245, "/usr/bin/passwd", procStatLine(4245, "passwd", 5000), map[string]string{})
 	send(unix.FAN_OPEN_PERM, shadowFd, 4245)
 	if ev := next("passwd open"); !ev.accountTool {
 		t.Fatal("the account tool's open was not flagged exempt")
 	}
 	nextAllow("passwd open", shadowFd)
-	send(unix.FAN_CLOSE_NOWRITE, shadowFd, 4245)
-	if ev := next("shadow read close"); ev.accountTool {
-		t.Error("the read-only close was flagged exempt")
+	readFd, err := unix.Open(shadow, unix.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
+	send(unix.FAN_CLOSE_NOWRITE, readFd, 4245)
 	if err := os.RemoveAll(filepath.Join(procDir, "4245")); err != nil {
 		t.Fatal(err)
 	}
 	send(unix.FAN_CLOSE_WRITE, shadowFd, 4245)
-	if ev := next("shadow write close after read close"); ev.accountTool {
+	ev := next("shadow write close after read close")
+	if ev.mask&unix.FAN_CLOSE_WRITE == 0 {
+		t.Errorf("the event after the read close has mask %#x: the read close was forwarded", ev.mask)
+	}
+	if ev.accountTool {
 		t.Error("the write close was exempt after the read-only close consumed the record")
+	}
+	if err := unix.Close(readFd); err != unix.EBADF {
+		t.Errorf("the read-close fd: %v, want EBADF: readEvents must close it", err)
 	}
 
 	// An event fd that cannot be fstat-ed: not approved, but its opener

@@ -320,11 +320,13 @@ func (w *FileWatcher) readEvents(ctx context.Context, ifd int, evCh chan<- rawFa
 			} else if mask&unix.FAN_CLOSE_NOWRITE != 0 && fd >= 0 {
 				// A read-only open of the file ends here: its record is
 				// consumed so a recycled PID cannot reuse it. The close
-				// itself raises nothing; the event is forwarded like the
-				// rest, and handle ignores its mask.
+				// itself raises nothing: the event is consumed here, its
+				// fd closed, and it never reaches the main loop.
 				if key, ok := fdInode(fd); ok {
 					account.closedNowrite(pid, key)
 				}
+				unix.Close(fd)
+				continue
 			}
 
 			select {
