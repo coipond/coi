@@ -372,18 +372,8 @@ type watchState struct {
 // cron) open /etc/shadow and other sensitive files during boot.
 func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 	st.relCgroup = relCgroupFor(w.containerName, pid, st.lastPID, st.relCgroup)
-	old := st.inodes
 	st.inodes = w.markFiles(ifd, pid)
-	// A tool that opened the file before its inode was watched has no
-	// judged open: the pass that first marks a new authRead inode records
-	// the listed tools holding it then, so their closes stay exempt.
-	for key, entry := range st.inodes {
-		if entry.file.authRead {
-			if _, seen := old[key]; !seen {
-				w.account.recordHolders(key)
-			}
-		}
-	}
+	w.recordHolders(st.inodes)
 	if pid != st.lastPID {
 		st.lastPID = pid
 		st.graceUntil = time.Now().Add(30 * time.Second)
@@ -395,17 +385,32 @@ func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 	}
 }
 
+// recordHolders records the account tools that hold a marked authRead file: a
+// tool that opened it before its inode was marked has no judged open. It runs
+// on every pass: a replaced file can get the inode number of the one before
+// it, so a known key does not mean a known file. Without permission events
+// no open is judged and no close is exempt.
+func (w *FileWatcher) recordHolders(inodes map[inodeKey]inodeEntry) {
+	if !w.permEvents {
+		return
+	}
+	for key, entry := range inodes {
+		if entry.file.authRead {
+			w.account.recordHolders(key)
+		}
+	}
+}
+
 // handle raises the threat for one event on a watched file. An
 // authentication helper (sudo, su, PAM's unix_chkpwd) reads /etc/shadow on
 // every use, and an account tool (useradd, passwd) rewrites it: neither is
 // flagged on a file marked authRead. ev.accountTool carries the open-time
 // decision for the tool; a FAN_OPEN_PERM event was checked while the opener
 // waited, a FAN_OPEN one (no permission events) is checked now, if the
-// process is still there. A live tool's close of a file it opened before
-// that inode was marked has no record and is not exempt on what its /proc
-// says at close: an exec keeps the PID and switches /proc/<pid>/exe before
-// it closes close-on-exec descriptors, so the closer's program says nothing
-// about the opener's.
+// process is still there. A close with no record is not exempt on what the
+// closer's /proc says: an exec keeps the PID and switches /proc/<pid>/exe
+// before it closes close-on-exec descriptors, so the closer's program says
+// nothing about the opener's.
 func (w *FileWatcher) handle(entry inodeEntry, ev rawFanEvent) {
 	mask, pid := ev.mask, ev.pid
 	authHelper := ev.authHelper
@@ -501,8 +506,8 @@ const accountRecordAge = time.Minute
 // read after the tool exited, when its /proc is gone, so the open is judged
 // while the opener waits and the close only matches the remembered open.
 // A tool that opened the file before its inode was watched has no open to
-// judge: a mark pass that first marks such an inode records the listed
-// tools holding it then (recordHolders). A close with no record is never
+// judge: each mark pass records the listed tools holding it then
+// (recordHolders). A close with no record is never
 // exempt: what a process is when it closes says nothing about what opened
 // the file, because an exec keeps the PID and switches /proc/<pid>/exe
 // before it closes close-on-exec descriptors.
@@ -620,9 +625,9 @@ func (a *accountWrites) prune() {
 }
 
 // recordHolders records every listed account tool that holds the inode key
-// open when a mark pass first marks it: such a tool opened the file before
-// the inode was watched, so no open was judged while it waited, and its
-// close must still be exempt. A process whose exe, start time or fd list
+// open during a mark pass and has no record of it: such a tool opened the
+// file before the inode was watched, so no open was judged while it waited,
+// and its close must still be exempt. A process whose exe, start time or fd list
 // cannot be read, one over an fd bound, one holding no descriptor on the
 // inode, and one holding a descriptor it may have inherited are not
 // recorded; neither is a process whose own open was judged already.

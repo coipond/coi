@@ -1297,6 +1297,35 @@ func TestAccountWritesRecordHolders(t *testing.T) {
 			t.Errorf("record %+v, want the held inode with one open", rec)
 		}
 	})
+	t.Run("recycled pid record of the same inode replaced", func(t *testing.T) {
+		mk(64, tool, procStatLine(64, "useradd", 6000), map[string]string{"4": target})
+		a := newAccountWrites()
+		a.records[64] = accountRecord{start: 111, key: key, opens: 1}
+		a.recordHolders(key)
+		if rec := a.records[64]; rec.start != 6000 {
+			t.Errorf("record %+v, want the live process's start", rec)
+		}
+	})
+	t.Run("holder that exited survives a prune", func(t *testing.T) {
+		mk(65, tool, procStatLine(65, "useradd", 5000), map[string]string{"4": target})
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if err := os.RemoveAll(filepath.Join(procDir, "65")); err != nil {
+			t.Fatal(err)
+		}
+		a.prune()
+		if !a.closed(65, key) {
+			t.Error("the close of a holder that had just exited was not exempted")
+		}
+	})
+	t.Run("same inode number on another device not recorded", func(t *testing.T) {
+		mk(66, tool, procStatLine(66, "useradd", 5000), map[string]string{"4": target})
+		a := newAccountWrites()
+		a.recordHolders(inodeKey{dev: key.dev + 1, ino: key.ino})
+		if _, ok := a.records[66]; ok {
+			t.Error("a holder of a file on another device was recorded")
+		}
+	})
 	t.Run("scan prunes gone records", func(t *testing.T) {
 		mk(61, tool, procStatLine(61, "useradd", 5000), map[string]string{"4": target})
 		a := newAccountWrites()
@@ -1340,6 +1369,53 @@ func TestAccountWritesRecordHolders(t *testing.T) {
 		a := newAccountWrites()
 		a.recordHolders(key)
 	})
+}
+
+// TestMarkRecordsHolders checks every mark pass records the account tools
+// that hold a marked authRead file, also when the file's inode was in the
+// pass before, and that only permission events and authRead files count.
+func TestMarkRecordsHolders(t *testing.T) {
+	root := fakeProcRoot(t)
+	ifd := fidGroup(t)
+	_, mk := fakeProcPid(t)
+	shadow := filepath.Join(root, "etc", "shadow")
+	sudoers := filepath.Join(root, "etc", "sudoers")
+	for _, f := range []string{shadow, sudoers} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No open level: the unprivileged group takes no permission events.
+	oldFiles := sensitiveFiles
+	t.Cleanup(func() { sensitiveFiles = oldFiles })
+	sensitiveFiles = []monitoredFile{
+		{rel: "etc/shadow", writeLevel: ThreatLevelCritical, authRead: true},
+		{rel: "etc/sudoers", writeLevel: ThreatLevelCritical},
+	}
+	const tool = "/usr/sbin/useradd"
+
+	w := NewFileWatcher("test-container", nil, nil)
+	w.permEvents = true
+	st := watchState{}
+	w.mark(ifd, 1, &st)
+	if len(st.inodes) != 2 {
+		t.Fatalf("marked %d files, want 2", len(st.inodes))
+	}
+	mk(90, tool, procStatLine(90, "useradd", 5000), map[string]string{"4": shadow})
+	mk(91, tool, procStatLine(91, "useradd", 5000), map[string]string{"4": sudoers})
+	w.mark(ifd, 1, &st)
+	if _, ok := w.account.records[90]; !ok {
+		t.Error("a holder was not recorded in a pass that marked a known inode")
+	}
+	if _, ok := w.account.records[91]; ok {
+		t.Error("a holder of a file that is not authRead was recorded")
+	}
+
+	w = NewFileWatcher("test-container", nil, nil)
+	w.mark(ifd, 1, &watchState{})
+	if len(w.account.records) != 0 {
+		t.Errorf("records without permission events: %v", w.account.records)
+	}
 }
 
 // TestAccountWritesRecordHoldersBudget checks the bound of 4096 fd entries
