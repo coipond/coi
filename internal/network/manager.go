@@ -1315,8 +1315,10 @@ func otherContainersRunning(jsonOutput, excludeName string) bool {
 			statuses = append(statuses, container.ContainerStatus{Name: c.Name, Status: c.State.Status})
 		}
 	}
+	running := func(c container.ContainerStatus) bool { return container.StatusIsRunning(c.Status) }
+	if slices.ContainsFunc(statuses, running) {
+		return true // whatever the frozen ones are
+	}
 	statuses, err := container.SettleStatuses(statuses)
-	return err != nil || slices.ContainsFunc(statuses, func(c container.ContainerStatus) bool {
-		return container.StatusIsRunning(c.Status)
-	})
+	return err != nil || slices.ContainsFunc(statuses, running)
 }

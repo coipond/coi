@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -82,7 +83,7 @@ func (a *App) workspaceFreezeTarget() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to list containers: %w", err)
 	}
-	runningNames, err := container.ListRunningContainerNames(session.ContainerPattern())
+	statuses, err := container.ListContainerStatuses(session.ContainerPattern())
 	if err != nil {
 		return "", fmt.Errorf("failed to list containers: %w", err)
 	}
@@ -90,11 +91,10 @@ func (a *App) workspaceFreezeTarget() (string, error) {
 	for _, name := range sessions {
 		inWorkspace[name] = true
 	}
-	var running []string
-	for _, name := range runningNames {
-		if inWorkspace[name] {
-			running = append(running, name)
-		}
+	statuses = slices.DeleteFunc(statuses, func(c container.ContainerStatus) bool { return !inWorkspace[c.Name] })
+	running, err := container.RunningNames(statuses)
+	if err != nil {
+		return "", fmt.Errorf("failed to list containers: %w", err)
 	}
 	switch len(running) {
 	case 0:

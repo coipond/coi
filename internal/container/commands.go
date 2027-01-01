@@ -2144,7 +2144,15 @@ func ListRunningContainerNames(filter string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if statuses, err = SettleStatuses(statuses); err != nil {
+	return RunningNames(statuses)
+}
+
+// RunningNames returns the names of the running containers in statuses, the
+// answer of a listing. Pass only the containers that matter: the lock of a
+// frozen one can hold it up (see SettleStatuses).
+func RunningNames(statuses []ContainerStatus) ([]string, error) {
+	statuses, err := SettleStatuses(statuses)
+	if err != nil {
 		return nil, err
 	}
 	var names []string

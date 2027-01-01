@@ -3,16 +3,17 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/session"
 )
 
 // portDevice is a published port in a fakeIncusCases config.
@@ -197,29 +198,38 @@ func TestContainerStart_RunningGetsNoSecondSupervisor(t *testing.T) {
 }
 
 // The containers that someone froze with coi cost the commands that read a
-// listing one more Incus call together, not one each.
+// listing one more Incus call together, not one each, and none when the command
+// is not about them.
 func TestListings_CallsDoNotGrowWithFrozenContainers(t *testing.T) {
+	ws := t.TempDir()
 	calls := func(frozen int, args ...string) int {
 		t.Helper()
 		setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
-		var csv, json []string
+		var names, csv, json []string
 		for i := range frozen {
-			name := fmt.Sprintf("coi-abc12345-%d", i+1)
+			name := session.ContainerName(ws, "", i+1)
 			container.LockFreeze(t.Context(), name)() // leaves the lock file
+			names = append(names, name)
 			csv = append(csv, name+",FROZEN")
-			json = append(json, `{"name":"`+name+`","status":"Frozen","state":{"status":"Frozen"},"config":{}}`)
+			json = append(json, `{"name":"`+name+`","status":"Frozen","state":{"status":"Frozen"},"config":{"user.coi.alias":"app"}}`)
 		}
 		logPath := fakeIncusCases(t, "none", "config: {}\ndevices: {}\n", "", `  *"list "*json*) echo '[`+strings.Join(json, ",")+`]' ;;
-  *"list "*) printf '`+strings.Join(csv, `\n`)+`\n' ;;
+  *"list "*"--columns=ns"*) printf '`+strings.Join(csv, `\n`)+`\n' ;;
+  *"list "*) printf '`+strings.Join(names, `\n`)+`\n' ;;
 `)
 		captureOutput(t, &os.Stderr, func() { _ = executeArgs(t, args...) })
 		b, _ := os.ReadFile(logPath)
 		return strings.Count(string(b), "list ")
 	}
-	for _, args := range [][]string{{"attach"}, {"freeze"}, {"unfreeze", "nosuchalias"}, {"shutdown", "nosuchalias"}} {
+	for _, args := range [][]string{{"attach"}, {"freeze", "--workspace", ws}, {"shutdown", "app"}} {
 		none, one, five := calls(0, args...), calls(1, args...), calls(5, args...)
 		if none == 0 || one != none+1 || five != one {
 			t.Errorf("%v: %d, %d and %d list calls with 0, 1 and 5 frozen containers, want one more as soon as there is any", args, none, one, five)
+		}
+	}
+	for _, args := range [][]string{{"freeze", "--workspace", t.TempDir()}, {"unfreeze", "nosuchalias"}, {"shutdown", "nosuchalias"}} {
+		if none, five := calls(0, args...), calls(5, args...); none == 0 || five != none {
+			t.Errorf("%v: %d and %d list calls with 0 and 5 frozen containers, want the same", args, none, five)
 		}
 	}
 }
@@ -253,5 +263,36 @@ func TestGracefulStop_ReadsNoConfigForMasks(t *testing.T) {
 				t.Errorf("want a stop without a config read before it:\n%s", b)
 			}
 		})
+	}
+}
+
+// A command about one container or workspace does not wait for the lock of
+// another frozen container.
+func TestCommands_IgnoreLocksOfOtherContainers(t *testing.T) {
+	const other = "coi-abc12345-69"
+	ws := t.TempDir()
+	name := session.ContainerName(ws, "", 1)
+	for _, tt := range []struct {
+		args []string
+		want string // the call that shows that the command found name
+	}{
+		{[]string{"attach", name}, "tmux attach"},
+		{[]string{"freeze", "--workspace", ws}, "pause " + name},
+	} {
+		setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
+		logPath := fakeIncusCases(t, name, "config: {}\ndevices: {}\n", "", `  *"list "*json*) echo '[]' ;;
+  *"list "*"--columns=ns"*) printf '`+other+`,FROZEN\n`+name+`,RUNNING\n' ;;
+  *"list "*"--columns=n"*) printf '`+other+`\n`+name+`\n' ;;
+  *"id -u"*) echo 1000 ;;
+`)
+		release := time.AfterFunc(2*time.Second, container.LockFreeze(t.Context(), other))
+		var err error
+		captureOutput(t, &os.Stderr, func() { err = executeArgs(t, tt.args...) })
+		if !release.Stop() {
+			t.Errorf("%v waited for the lock of %s", tt.args, other)
+		}
+		if b, _ := os.ReadFile(logPath); err != nil || !strings.Contains(string(b), tt.want) {
+			t.Errorf("%v = %v, want a call with %q; calls:\n%s", tt.args, err, tt.want, b)
+		}
 	}
 }

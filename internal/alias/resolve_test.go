@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
 )
@@ -644,5 +645,27 @@ esac
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if got, err := ResolveAliasForRunning("app"); err != nil || got != name {
 		t.Errorf("got %q, %v, want %q", got, err, name)
+	}
+}
+
+// The lock of a frozen container without the alias does not hold the lookup up.
+func TestResolveAliasForRunning_IgnoresLocksOfOthers(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	withTempHome(t)
+	fakeIncus(t, `[
+ {"name":"coi-aaaaaaaa-1","status":"Running","config":{"user.coi.alias":"app"}},
+ {"name":"coi-bbbbbbbb-1","status":"Frozen","config":{"user.coi.alias":"other"}},
+ {"name":"coi-bbbbbbbb-2","status":"Frozen","config":{}}
+]`)
+	for _, name := range []string{"coi-bbbbbbbb-1", "coi-bbbbbbbb-2"} {
+		release := time.AfterFunc(2*time.Second, container.LockFreeze(t.Context(), name))
+		for _, arg := range []string{"app", "app-1"} {
+			if got, err := ResolveAliasForRunning(arg); err != nil || got != "coi-aaaaaaaa-1" {
+				t.Errorf("%s: got %q, %v", arg, got, err)
+			}
+		}
+		if !release.Stop() {
+			t.Errorf("the lookup waited for the lock of %s", name)
+		}
 	}
 }

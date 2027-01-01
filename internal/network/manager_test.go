@@ -581,3 +581,18 @@ func TestOtherContainersRunning_ShortFreeze(t *testing.T) {
 		}
 	}
 }
+
+// One running container is the answer: no Incus call and no wait for the lock
+// of a frozen one.
+func TestOtherContainersRunning_RunningOneDecides(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no incus
+	release := time.AfterFunc(2*time.Second, container.LockFreeze(t.Context(), "c1"))
+	const listed = `[{"name":"c1","state":{"status":"Frozen"}},{"name":"c2","state":{"status":"Running"}}]`
+	if !otherContainersRunning(listed, "c3") {
+		t.Error("the running container does not count")
+	}
+	if !release.Stop() {
+		t.Error("waited for the lock of the frozen container")
+	}
+}
