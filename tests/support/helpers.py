@@ -93,7 +93,7 @@ def fetch_host_port(port, host="127.0.0.1", timeout_total=30):
     raise AssertionError(f"nothing answered on host {host}:{port}: {last_err}")
 
 
-_FAKE_LAN_LISTENER = """
+HOLDING_LISTENER = """
 import socket, sys, threading
 
 def serve(port):
@@ -143,7 +143,7 @@ def fake_lan(subnet, hosts=(20, 21), ports=(443, 8080)):
         sh("ip", "netns", "exec", ns, "ip", "link", "set", "lo", "up")
         sh("ip", "netns", "exec", ns, "ip", "route", "add", "default", "via", f"{subnet}.1")
         listener = subprocess.Popen(
-            ["sudo", "-n", "ip", "netns", "exec", ns, sys.executable, "-c", _FAKE_LAN_LISTENER]
+            ["sudo", "-n", "ip", "netns", "exec", ns, sys.executable, "-c", HOLDING_LISTENER]
             + [str(p) for p in ports],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

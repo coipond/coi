@@ -1,6 +1,7 @@
 package network
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -210,7 +211,8 @@ func TestEgressPermits_OwnAddress(t *testing.T) {
 	if err := os.WriteFile(chain, ownAddressChain, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi forward") cat `+chain+` ;;`)
+	fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi forward") cat `+chain+` ;;
+"nft -j list chain ip coi input") echo "No such file or directory (cannot find specified path)" >&2; exit 1 ;;`)
 
 	p := NewEgressPermits("10.1.2.3", nil, nil)
 	if p.Permits("tcp", "10.1.2.3", 3000) {
@@ -291,4 +293,227 @@ func TestEgressPermits_ReadyAfterFirstRefresh(t *testing.T) {
 		t.Fatal("not ready after a failed refresh")
 	}
 	p.Refresh() // a later refresh must not close it again
+}
+
+// restrictedInputChain is a restricted-mode coi input chain for container
+// 10.1.2.3 on gateway 10.1.2.1, shaped as `nft -j list chain ip coi input`
+// prints it (nft 1.1.6): ct-state, DHCP and ICMP accepts the parser skips,
+// the DNS accept to the gateway, then the tcp reset and the reject that close
+// the host path. The envelope chain name is ignored: the parser filters on the
+// rule comment.
+var restrictedInputChain = chainJSON(
+	rule("coi-10.1.2.3", saddrMatch,
+		`{"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": ["established", "related"]}}`,
+		`{"accept": null}`),
+	rule("coi-10.1.2.3", saddrMatch, daddr(`{"set": ["10.1.2.1", "255.255.255.255"]}`),
+		dport("udp", `67`), `{"accept": null}`),
+	rule("coi-10.1.2.3", saddrMatch, daddr(`"10.1.2.1"`),
+		`{"match": {"op": "==", "left": {"payload": {"protocol": "icmp", "field": "type"}}, "right": "echo-request"}}`,
+		`{"limit": {"rate": 10, "burst": 5, "per": "second"}}`, `{"accept": null}`),
+	rule("coi-10.1.2.3", saddrMatch, daddr(`"10.1.2.1"`), l4TCPUDP, dport("th", `53`), `{"accept": null}`),
+	rule("coi-10.1.2.3", saddrMatch, tcpResetVerdct),
+	rule("coi-10.1.2.3", saddrMatch, rejectVerdct),
+)
+
+// The input chain's own verdicts: DNS to the gateway is accepted, every other
+// port on it is rejected (the tcp reset rule closes TCP, the reject the rest),
+// and the accepts the parser cannot read are skipped, never mistaken for a
+// permit of their whole match.
+func TestParseContainerInputRules(t *testing.T) {
+	rules, err := parseContainerEgressRules(restrictedInputChain, "10.1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 3 { // ct-state, DHCP and ICMP accepts skipped
+		t.Fatalf("want 3 rules, got %d", len(rules))
+	}
+	checkPermits(t, rules, []permitCase{
+		{"tcp", "10.1.2.1", 53, true},
+		{"udp", "10.1.2.1", 53, true},
+		{"tcp", "10.1.2.1", 8080, false},
+		{"udp", "10.1.2.1", 8080, false},
+		{"tcp", "10.1.2.1", 443, false},
+		{"udp", "10.1.2.1", 67, false}, // the DHCP accept names a daddr set the parser skips
+	})
+}
+
+// A missing input chain holds no rules and is not an error (allow_host_access
+// containers get no input rules, and a host that never set one up has no
+// chain); any other failure is an error the refresh must not swallow.
+func TestReadContainerInputRules(t *testing.T) {
+	t.Run("missing chain", func(t *testing.T) {
+		fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi input") echo "Error: No such file or directory" >&2; exit 1 ;;`)
+		rules, err := readContainerInputRules("10.1.2.3")
+		if err != nil || rules != nil {
+			t.Fatalf("rules=%v err=%v, want none and no error", rules, err)
+		}
+	})
+	t.Run("failed listing", func(t *testing.T) {
+		fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi input") echo "Error: Operation failed." >&2; exit 1 ;;`)
+		if _, err := readContainerInputRules("10.1.2.3"); err == nil {
+			t.Fatal("want an error")
+		}
+	})
+	t.Run("listing", func(t *testing.T) {
+		fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi input") cat `+writeChainFile(t, restrictedInputChain)+` ;;`)
+		rules, err := readContainerInputRules("10.1.2.3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rules) != 3 {
+			t.Fatalf("want 3 rules, got %d", len(rules))
+		}
+	})
+}
+
+func writeChainFile(t *testing.T, listing []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "chain.json")
+	if err := os.WriteFile(path, listing, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// fakePermitHost puts a `sudo` on PATH answering the two `-j list chain ip coi
+// forward|input` listings a refresh reads; an empty listing is a missing
+// chain. While the returned path exists, the input listing fails with a
+// generic error.
+func fakePermitHost(t *testing.T, forward, input string) string {
+	t.Helper()
+	dir := t.TempDir()
+	failInput := filepath.Join(dir, "input.fail")
+	arm := func(chain, listing string) string {
+		if listing == "" {
+			return fmt.Sprintf(`"nft -j list chain ip coi %s") echo "Error: No such file or directory" >&2; exit 1 ;;`, chain)
+		}
+		p := filepath.Join(dir, chain+".json")
+		if err := os.WriteFile(p, []byte(listing), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		read := fmt.Sprintf("cat %q", p)
+		if chain == "input" {
+			read = fmt.Sprintf(`if [ -e %q ]; then echo "Error: Operation failed." >&2; exit 1; fi; cat %q`, failInput, p)
+		}
+		return fmt.Sprintf(`"nft -j list chain ip coi %s") %s ;;`, chain, read)
+	}
+	fakeForwardHost(t, nftIptables, arm("forward", forward)+"\n"+arm("input", input))
+	return failInput
+}
+
+// restrictedForward is the restricted-mode forward chain of 10.1.2.3: the
+// gateway is accepted on every port and public egress is open.
+var restrictedForward = chainJSON(
+	rule("coi-10.1.2.3", saddrMatch, daddr(`"10.1.2.1"`), `{"accept": null}`),
+	rule("coi-10.1.2.3", saddrMatch, `{"accept": null}`),
+)
+
+// A destination the host itself owns is decided by the input chain, not the
+// forward chain: the forward gateway accept must not exempt a rejected
+// attempt to the host, and the input chain's DNS accept permits the gateway
+// even though the forward verdict would too. Destinations outside the host
+// keep the forward verdict.
+func TestEgressPermits_HostAddressUsesInputChain(t *testing.T) {
+	fakePermitHost(t, string(restrictedForward), string(restrictedInputChain))
+	stubHostAddrs(t, "10.1.2.1", "192.168.5.5")
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	p.Refresh()
+	checkPermitsVia(t, p, []permitCase{
+		{"tcp", "10.1.2.1", 8080, false}, // the forward gateway accept must not exempt it
+		{"udp", "10.1.2.1", 8080, false},
+		{"tcp", "10.1.2.1", 443, false},
+		{"tcp", "10.1.2.1", 53, true},
+		{"tcp", "192.168.5.5", 8080, false}, // another host address: the input verdict too
+		{"tcp", "8.8.8.8", 443, true},       // not a host address: the forward verdict stands
+		{"tcp", "10.1.2.3", 8080, true},     // the own address stays exempt
+	})
+}
+
+// An allowed_domains entry naming the host (the host-side proxy of the wiki):
+// the input chain accepts it while the forward chain rejects the private
+// range first, so the verdict for that host must come from the input chain;
+// a port the entry does not open stays rejected.
+func TestEgressPermits_HostProxyUsesInputChain(t *testing.T) {
+	// allowlist-mode forward: the private range is rejected before the
+	// default reject, so the gateway (a private address) reads as rejected.
+	forward := chainJSON(
+		rule("coi-10.1.2.3", saddrMatch, daddr(`{"prefix": {"addr": "10.0.0.0", "len": 8}}`), tcpResetVerdct),
+		rule("coi-10.1.2.3", saddrMatch, daddr(`{"prefix": {"addr": "10.0.0.0", "len": 8}}`), rejectVerdct),
+		rule("coi-10.1.2.3", saddrMatch, tcpResetVerdct),
+		rule("coi-10.1.2.3", saddrMatch, rejectVerdct),
+	)
+	input := chainJSON(
+		rule("coi-10.1.2.3", saddrMatch, daddr(`"10.1.2.1"`), l4TCPUDP, dport("th", `8080`), `{"accept": null}`),
+		rule("coi-10.1.2.3", saddrMatch, tcpResetVerdct),
+		rule("coi-10.1.2.3", saddrMatch, rejectVerdct),
+	)
+	fakePermitHost(t, string(forward), string(input))
+	stubHostAddrs(t, "10.1.2.1")
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	p.Refresh()
+	checkPermitsVia(t, p, []permitCase{
+		{"tcp", "10.1.2.1", 8080, true}, // the forward chain would reject it as private
+		{"tcp", "10.1.2.1", 443, false}, // another port on the host: rejected
+		{"tcp", "10.9.9.9", 22, false},  // a private LAN host: the forward reject stands
+	})
+}
+
+// Without input rules for the container (allow_host_access opens the host and
+// emits none, and an old host may have no coi input chain at all) the forward
+// verdict stands for host addresses: a failed or empty input read must not
+// turn accepted host traffic into "rejected".
+func TestEgressPermits_NoInputRulesForwardStands(t *testing.T) {
+	otherContainer := rule("coi-10.9.9.9",
+		`{"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "10.9.9.9"}}`,
+		rejectVerdct)
+	for name, input := range map[string][]byte{
+		"missing chain": nil,
+		"foreign rules": chainJSON(otherContainer),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var listing string
+			if input != nil {
+				listing = string(input)
+			}
+			fakePermitHost(t, string(restrictedForward), listing)
+			stubHostAddrs(t, "10.1.2.1")
+			p := NewEgressPermits("10.1.2.3", nil, nil)
+			p.Refresh()
+			if !p.Permits("tcp", "10.1.2.1", 8080) {
+				t.Error("the forward gateway accept must stand without input rules")
+			}
+		})
+	}
+}
+
+// A failed input read keeps the last good snapshot whole: it must not drop the
+// input rules and let the forward chain's gateway accept exempt a rejected
+// attempt to the host ("failed is not empty").
+func TestEgressPermits_FailedInputReadKeepsSnapshot(t *testing.T) {
+	failInput := fakePermitHost(t, string(restrictedForward), string(restrictedInputChain))
+	stubHostAddrs(t, "10.1.2.1")
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	p.Refresh()
+	if p.Permits("tcp", "10.1.2.1", 8080) {
+		t.Fatal("the rejected attempt must start out not permitted")
+	}
+	if err := os.WriteFile(failInput, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.Refresh()
+	if p.Permits("tcp", "10.1.2.1", 8080) {
+		t.Error("a failed input read must keep the last verdict, not fall back to forward")
+	}
+	if !p.Permits("tcp", "8.8.8.8", 443) {
+		t.Error("the forward verdict must survive too")
+	}
+}
+
+func checkPermitsVia(t *testing.T, p *EgressPermits, cases []permitCase) {
+	t.Helper()
+	for _, tc := range cases {
+		if got := p.Permits(tc.proto, tc.ip, tc.port); got != tc.want {
+			t.Errorf("%s %s:%d permitted=%v, want %v", tc.proto, tc.ip, tc.port, got, tc.want)
+		}
+	}
 }
