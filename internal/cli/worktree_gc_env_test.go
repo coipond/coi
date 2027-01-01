@@ -151,17 +151,15 @@ func TestBuildContainerEnv_MergesForwardedGitConfig(t *testing.T) {
 
 // When the launch's device PATCH folded the decision, the configure phase
 // must not write the gc env again: deleting the flag check in
-// configureContainerRunPhase fails this test.
+// configureContainerRunPhase fails this test. The write rides `config edit`
+// stdin, so the fake saves the edit body for the assertion.
 func TestConfigureContainerRunPhase_SkipsWhenFolded(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	name := "run-gcfolded"
-	logPath := filepath.Join(t.TempDir(), "calls")
+	editPath := filepath.Join(t.TempDir(), "edit.yaml")
 	fakeIncusCases(t, name, gcTestSiblingConfigYAML(), "RUNNING",
-		`  *) echo "$*" >> `+logPath+`; exit 0 ;;
+		`  *"config edit "*`+name+`) cat > `+editPath+` ;;
 `)
-	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	orig := ensureContainerAddress
 	ensureContainerAddress = func(context.Context, string, session.AddressWaitOptions) error {
 		return fmt.Errorf("container got no IPv4 address: %w", container.ErrNoIPv4Address)
@@ -180,13 +178,16 @@ func TestConfigureContainerRunPhase_SkipsWhenFolded(t *testing.T) {
 	if got := ExitCodeFor(err); got != 7 {
 		t.Fatalf("configure-container with no address = %v, exit code %d, want 7", err, got)
 	}
-	logged, readErr := os.ReadFile(logPath)
+	body, readErr := os.ReadFile(editPath)
+	if os.IsNotExist(readErr) {
+		return // nothing written at all: correctly skipped
+	}
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
 	for _, v := range []string{"GIT_CONFIG", "gc.reflogExpire", "worktree_gc_env_keys"} {
-		if strings.Contains(string(logged), v) {
-			t.Errorf("folded launch touched the gc env (%s):\n%s", v, logged)
+		if strings.Contains(string(body), v) {
+			t.Errorf("folded launch wrote the gc env (%s):\n%s", v, body)
 		}
 	}
 }

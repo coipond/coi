@@ -575,10 +575,7 @@ func TestWorktreeGCEnvPatchConfig_MatchesReconciler(t *testing.T) {
 // second time: deleting the flag check in configureGitIdentity fails this.
 func TestConfigureGitIdentity_SkipsWhenFolded(t *testing.T) {
 	name := "gc-fold-shell"
-	logPath, _ := fakeEnvIncus(t, name, gcTestConfig("", gcTestSiblingConfig()))
-	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	_, editPath := fakeEnvIncus(t, name, gcTestConfig("", gcTestSiblingConfig()))
 	result := &SetupResult{
 		Manager: container.NewManager(name), ContainerName: name,
 		HomeDir: "/home/code", worktreeGCEnvFolded: true,
@@ -588,10 +585,18 @@ func TestConfigureGitIdentity_SkipsWhenFolded(t *testing.T) {
 	if err := configureGitIdentity(context.Background(), result, opts); err != nil {
 		t.Fatalf("configureGitIdentity: %v", err)
 	}
-	logged := mustRead(t, logPath)
+	// The write rides `config edit` stdin, so the assertion reads the edit
+	// body the fake saves, not the call log.
+	body, err := os.ReadFile(editPath)
+	if os.IsNotExist(err) {
+		return // nothing written at all: correctly skipped
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, v := range []string{"GIT_CONFIG", "gc.reflogExpire", "worktree_gc_env_keys"} {
-		if strings.Contains(logged, v) {
-			t.Errorf("folded launch touched the gc env (%s):\n%s", v, logged)
+		if strings.Contains(string(body), v) {
+			t.Errorf("folded launch wrote the gc env (%s):\n%s", v, body)
 		}
 	}
 }
