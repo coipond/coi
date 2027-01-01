@@ -181,6 +181,27 @@ const maxDevicePatchBytes = 96 * 1024
 // PATCH merges the devices map into the existing devices, but it resets an
 // omitted description, so the current one is read first and sent back.
 func (m *Manager) MountDisks(mounts []DiskMount) error {
+	return m.MountDisksWithConfig(mounts, nil)
+}
+
+// PatchConfigInfo is what a MountDisksWithConfig decide callback reads from
+// the GET that precedes the PATCH: the container's own devices, its config
+// and its expanded config, as they are the moment the PATCH goes out
+// (device removals the caller already made are reflected).
+type PatchConfigInfo struct {
+	Devices        map[string]map[string]string
+	Config         map[string]string
+	ExpandedConfig map[string]string
+}
+
+// MountDisksWithConfig is MountDisks with config keys folded into the same
+// PATCHes: after the GET, decide reads the container's state and returns
+// the config entries to merge in (nil or empty: send none). A PATCH merges
+// config the way it merges devices, so keys sent here cost no extra Incus
+// call; after a successful PATCH the read cache is seeded with the result,
+// so the next config and device reads answer without Incus. A nil decide
+// behaves exactly like MountDisks.
+func (m *Manager) MountDisksWithConfig(mounts []DiskMount, decide func(*PatchConfigInfo) map[string]string) error {
 	if len(mounts) == 0 {
 		return nil
 	}
@@ -191,10 +212,21 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 		return fmt.Errorf("failed to read instance %s: %w", m.ContainerName, err)
 	}
 	var inst struct {
-		Description string `json:"description"`
+		Description    string                       `json:"description"`
+		Config         map[string]string            `json:"config"`
+		ExpandedConfig map[string]string            `json:"expanded_config"`
+		Devices        map[string]map[string]string `json:"devices"`
 	}
 	if err := json.Unmarshal([]byte(current), &inst); err != nil {
 		return fmt.Errorf("failed to parse instance %s: %w", m.ContainerName, err)
+	}
+	var cfg map[string]string
+	if decide != nil {
+		cfg = decide(&PatchConfigInfo{
+			Devices:        inst.Devices,
+			Config:         inst.Config,
+			ExpandedConfig: inst.ExpandedConfig,
+		})
 	}
 
 	devices := map[string]map[string]string{}
@@ -203,24 +235,22 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 		if len(devices) == 0 {
 			return nil
 		}
-		body, err := json.Marshal(map[string]any{"description": inst.Description, "devices": devices})
+		body := map[string]any{"description": inst.Description, "devices": devices}
+		if len(cfg) > 0 {
+			body["config"] = cfg
+		}
+		raw, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		if _, err := m.incusQuery("PATCH", instanceURL, string(body)); err != nil {
+		if _, err := m.incusQuery("PATCH", instanceURL, string(raw)); err != nil {
 			return fmt.Errorf("failed to add disk devices: %w", err)
 		}
 		devices, size = map[string]map[string]string{}, 0
 		return nil
 	}
 	for _, d := range mounts {
-		dev := map[string]string{"type": "disk", "source": d.Source, "path": d.Path}
-		if d.Shift {
-			dev["shift"] = "true"
-		}
-		if d.Readonly {
-			dev["readonly"] = "true"
-		}
+		dev := diskDeviceJSON(d)
 		entry, err := json.Marshal(map[string]any{d.Name: dev})
 		if err != nil {
 			return err
@@ -233,7 +263,55 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 		devices[d.Name] = dev
 		size += len(entry)
 	}
-	return flush()
+	if err := flush(); err != nil {
+		return err
+	}
+	if len(cfg) > 0 {
+		// The PATCH merged cfg into the config and the mounts into the
+		// devices, so the post-write state is exactly that: seed it and the
+		// reconciler reads after the start cost no Incus call.
+		seedInstanceConfig(m.ContainerName,
+			mergeStringMaps(inst.Config, cfg), mergeStringMaps(inst.ExpandedConfig, cfg),
+			mergeDeviceMaps(inst.Devices, mounts))
+	}
+	return nil
+}
+
+// diskDeviceJSON renders one mount as the API renders a disk device.
+func diskDeviceJSON(d DiskMount) map[string]string {
+	dev := map[string]string{"type": "disk", "source": d.Source, "path": d.Path}
+	if d.Shift {
+		dev["shift"] = "true"
+	}
+	if d.Readonly {
+		dev["readonly"] = "true"
+	}
+	return dev
+}
+
+// mergeStringMaps returns base with over overlaid; neither input changes.
+func mergeStringMaps(base, over map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(over))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		out[k] = v
+	}
+	return out
+}
+
+// mergeDeviceMaps returns base with the mounts overlaid, in the API's
+// device shape; neither input changes.
+func mergeDeviceMaps(base map[string]map[string]string, mounts []DiskMount) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(base)+len(mounts))
+	for k, v := range base {
+		out[k] = v
+	}
+	for _, d := range mounts {
+		out[d.Name] = diskDeviceJSON(d)
+	}
+	return out
 }
 
 // CreatedAt returns when Incus created the container.

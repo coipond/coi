@@ -160,6 +160,10 @@ type SetupResult struct {
 	// nestedGitScan is the nested git walk Setup started early, consumed by
 	// the security mounts.
 	nestedGitScan NestedGitScan
+	// worktreeGCEnvFolded is set when the device PATCH already carried the
+	// git reflog-expiry env decision (worktreeGCEnvPatchConfig), so
+	// configureGitIdentity skips the separate reconcile after the start.
+	worktreeGCEnvFolded bool
 }
 
 // TmuxSessionName is the tmux session coi runs the tool in.
@@ -635,6 +639,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	if err := batch.Flush(); err != nil {
 		return err
 	}
+	result.worktreeGCEnvFolded = batch.gcFolded
 	// Reuse gets the same start fallbacks as a fresh launch and as
 	// run's persistent reuse (internal/cli/run.go): a persistent
 	// container may carry security.idmap.isolated, and its disk devices
@@ -828,6 +833,7 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	if secErr != nil {
 		return secErr
 	}
+	result.worktreeGCEnvFolded = batch.gcFolded
 	if err := batch.Flush(); err != nil {
 		return err
 	}
@@ -1166,9 +1172,12 @@ func configureGitIdentity(ctx context.Context, result *SetupResult, opts SetupOp
 	// keys) when the identity isn't locked.
 	ApplyGitIdentityContainerEnv(ctx, result.ContainerName, opts.Git.Identity, identityLock, opts.Logger)
 	// The git reflog-expiry keys, when this container mounts sibling worktree
-	// admin dirs read-only (no-op and unset otherwise). Runs after the security
-	// devices were flushed, so it reads the mounts this session made.
-	ApplyWorktreeGCEnv(ctx, result.ContainerName, opts.Logger)
+	// admin dirs read-only (no-op and unset otherwise). The fresh and
+	// changed-device paths fold them into the device PATCH and skip this;
+	// what reaches here is a reuse whose devices did not change, or a clear.
+	if !result.worktreeGCEnvFolded {
+		ApplyWorktreeGCEnv(ctx, result.ContainerName, opts.Logger)
+	}
 	return nil
 }
 

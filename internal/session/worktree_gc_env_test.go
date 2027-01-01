@@ -458,3 +458,140 @@ func TestConfigureGitIdentity_SetsWorktreeGCEnv(t *testing.T) {
 		}
 	}
 }
+
+// gcTestAPI renders a DiskDevice in the API shape the PATCH GET carries.
+func gcTestAPI(d container.DiskDevice) map[string]string {
+	m := map[string]string{"type": "disk", "source": d.Source, "path": d.Path}
+	if d.Shift {
+		m["shift"] = "true"
+	}
+	if d.Readonly {
+		m["readonly"] = "true"
+	}
+	return m
+}
+
+func TestWorktreeGCEnvPatchConfig(t *testing.T) {
+	commonName, common := gcTestCommonDevice()
+	sibName, sib := gcTestSiblingDevice(gcTestSibRel)
+	sibAPI := map[string]map[string]string{commonName: gcTestAPI(common), sibName: gcTestAPI(sib)}
+	noSibAPI := map[string]map[string]string{commonName: gcTestAPI(common)}
+	markerSet := map[string]string{
+		"environment.GIT_CONFIG_COUNT": "2",
+		"environment.GIT_CONFIG_KEY_0": "gc.reflogExpire", "environment.GIT_CONFIG_VALUE_0": "never",
+		"environment.GIT_CONFIG_KEY_1": "gc.reflogExpireUnreachable", "environment.GIT_CONFIG_VALUE_1": "never",
+		worktreeGCEnvConfigKey: gcTestMarkerValue,
+	}
+
+	cases := []struct {
+		name       string
+		devices    map[string]map[string]string
+		adding     map[string]container.DiskMount
+		config     map[string]string
+		expanded   map[string]string
+		wantSet    bool
+		wantHandle bool
+		wantWarn   bool
+	}{
+		{
+			"sibling in the batch", noSibAPI,
+			map[string]container.DiskMount{sibName: {Source: sib.Source, Path: sib.Path, Readonly: true}},
+			nil, nil, true, true, false,
+		},
+		{"sibling already mounted", sibAPI, nil, nil, nil, true, true, false},
+		{"no sibling", noSibAPI, nil, nil, nil, false, false, false},
+		{
+			"foreign count without marker", sibAPI, nil, nil,
+			map[string]string{"environment.GIT_CONFIG_COUNT": "1"},
+			false, true, true,
+		},
+		{
+			"own marker licenses past a foreign count", sibAPI, nil,
+			map[string]string{worktreeGCEnvConfigKey: gcTestMarkerValue},
+			map[string]string{"environment.GIT_CONFIG_COUNT": "1"},
+			true, true, false,
+		},
+		{"already set sends nothing", sibAPI, nil, markerSet, nil, false, true, false},
+		{
+			"marker with a foreign extra key defers to the reconciler", sibAPI, nil,
+			map[string]string{worktreeGCEnvConfigKey: gcTestMarkerValue + ",SOMETHING_ELSE"},
+			nil, false, false, false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var warnings []string
+			info := &container.PatchConfigInfo{
+				Devices: tc.devices, Config: tc.config, ExpandedConfig: tc.expanded,
+			}
+			got, handled := worktreeGCEnvPatchConfig(info, tc.adding, func(s string) { warnings = append(warnings, s) })
+			if handled != tc.wantHandle {
+				t.Errorf("handled = %v, want %v", handled, tc.wantHandle)
+			}
+			if tc.wantSet {
+				if len(got) != 6 || got["environment.GIT_CONFIG_COUNT"] != "2" ||
+					got["environment.GIT_CONFIG_KEY_1"] != "gc.reflogExpireUnreachable" ||
+					got[worktreeGCEnvConfigKey] != gcTestMarkerValue {
+					t.Errorf("fold config = %v", got)
+				}
+			} else if got != nil {
+				t.Errorf("fold config = %v, want none", got)
+			}
+			if n := len(warnings); (n > 0) != tc.wantWarn {
+				t.Errorf("warnings = %v, want any=%v", warnings, tc.wantWarn)
+			}
+			if tc.wantWarn && (!strings.Contains(warnings[0], "GIT_CONFIG_COUNT is set outside coi") ||
+				!strings.Contains(warnings[0], "gc.reflogExpireUnreachable")) {
+				t.Errorf("warning = %q", warnings[0])
+			}
+		})
+	}
+}
+
+// The fold's config must equal what ApplyWorktreeGCEnv would have written,
+// or the reconciler would see a mismatch and write again.
+func TestWorktreeGCEnvPatchConfig_MatchesReconciler(t *testing.T) {
+	commonName, common := gcTestCommonDevice()
+	sibName, sib := gcTestSiblingDevice(gcTestSibRel)
+	info := &container.PatchConfigInfo{Devices: map[string]map[string]string{
+		commonName: gcTestAPI(common), sibName: gcTestAPI(sib),
+	}}
+	got, handled := worktreeGCEnvPatchConfig(info, nil, func(string) {})
+	if !handled {
+		t.Fatal("not handled")
+	}
+	plan := planContainerEnv("", worktreeGCEnv())
+	if got[worktreeGCEnvConfigKey] != plan.marker {
+		t.Errorf("marker %q != reconciler marker %q", got[worktreeGCEnvConfigKey], plan.marker)
+	}
+	for k, v := range plan.set {
+		if got["environment."+k] != v {
+			t.Errorf("fold %s = %q, reconciler %q", k, got["environment."+k], v)
+		}
+	}
+}
+
+// With the fold flag set, the shell setup phase must not write the gc env a
+// second time: deleting the flag check in configureGitIdentity fails this.
+func TestConfigureGitIdentity_SkipsWhenFolded(t *testing.T) {
+	name := "gc-fold-shell"
+	logPath, _ := fakeEnvIncus(t, name, gcTestConfig("", gcTestSiblingConfig()))
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := &SetupResult{
+		Manager: container.NewManager(name), ContainerName: name,
+		HomeDir: "/home/code", worktreeGCEnvFolded: true,
+	}
+	opts := SetupOptions{Logger: func(string) {}}
+
+	if err := configureGitIdentity(context.Background(), result, opts); err != nil {
+		t.Fatalf("configureGitIdentity: %v", err)
+	}
+	logged := mustRead(t, logPath)
+	for _, v := range []string{"GIT_CONFIG", "gc.reflogExpire", "worktree_gc_env_keys"} {
+		if strings.Contains(logged, v) {
+			t.Errorf("folded launch touched the gc env (%s):\n%s", v, logged)
+		}
+	}
+}

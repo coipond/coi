@@ -58,6 +58,19 @@ func invalidateConfigCache() {
 	configCacheMu.Unlock()
 }
 
+// seedInstanceConfig stores a container config whose post-write state is
+// known exactly (MountDisksWithConfig's PATCH), so the reads that follow a
+// launch answer from the cache instead of Incus. Call it right after the
+// write returns: the write's own invalidation has run, and nothing else has
+// touched Incus since.
+func seedInstanceConfig(name string, config, expanded map[string]string, devices map[string]map[string]string) {
+	configCacheMu.Lock()
+	defer configCacheMu.Unlock()
+	now := time.Now()
+	configCache[configCacheKey(name, false)] = &cachedInstanceConfig{at: now, config: config, devices: devices}
+	configCache[configCacheKey(name, true)] = &cachedInstanceConfig{at: now, config: expanded, devices: devices}
+}
+
 // readOnlyIncusVerbs are incus subcommands that never change instance config
 // or devices, so they don't invalidate the cache. `exec` and `file` change
 // the guest filesystem, not the instance config.

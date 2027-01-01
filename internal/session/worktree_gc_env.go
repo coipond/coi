@@ -73,6 +73,64 @@ func siblingAdminDirMounted(disks map[string]container.DiskDevice) bool {
 	return false
 }
 
+// foreignCountWarning is logged when a GIT_CONFIG_COUNT owned outside coi
+// blocks the write — from the device-PATCH fold and from ApplyWorktreeGCEnv,
+// which share the rule.
+var foreignCountWarning = fmt.Sprintf(
+	"Warning: environment.GIT_CONFIG_COUNT is set outside coi, so coi left the git config env alone: git keeps expiring %s and %s in this container",
+	gcReflogExpireKey, gcReflogExpireUnreachableKey)
+
+// worktreeGCEnvPatchConfig is the fold of worktreeGCEnv into the device
+// PATCH: given the GET that precedes the PATCH and the devices the batch is
+// about to add, it returns the config keys to send with them and whether the
+// fold reached a final decision (then ApplyWorktreeGCEnv has nothing left to
+// check). Only the set case rides on the PATCH: clearing the keys, a sibling
+// gone, stays ApplyWorktreeGCEnv's, right after the start. The foreign-count
+// rule is the same here: without our marker, a GIT_CONFIG_COUNT from elsewhere
+// licenses no write.
+func worktreeGCEnvPatchConfig(info *container.PatchConfigInfo, adding map[string]container.DiskMount, logger func(string)) (map[string]string, bool) {
+	disks := make(map[string]container.DiskDevice, len(info.Devices)+len(adding))
+	for name, dev := range info.Devices {
+		if dev["type"] != "disk" {
+			continue
+		}
+		disks[name] = container.DiskDevice{
+			Source:   dev["source"],
+			Path:     dev["path"],
+			Shift:    dev["shift"] == "true",
+			Readonly: dev["readonly"] == "true",
+		}
+	}
+	for name, d := range adding {
+		disks[name] = container.DiskDevice{Source: d.Source, Path: d.Path, Shift: d.Shift, Readonly: d.Readonly}
+	}
+	if !siblingAdminDirMounted(disks) {
+		return nil, false
+	}
+	marker := info.Config[worktreeGCEnvConfigKey]
+	if marker == "" && info.ExpandedConfig["environment.GIT_CONFIG_COUNT"] != "" {
+		logger(foreignCountWarning)
+		return nil, true
+	}
+	plan := planContainerEnv(marker, worktreeGCEnv())
+	if len(plan.unset) > 0 {
+		// A marker naming keys outside the gc set: unsetting rides on no
+		// PATCH (null values untested), so let the reconciler do it.
+		return nil, false
+	}
+	set := make(map[string]string, len(plan.set)+1)
+	for k, v := range plan.set {
+		set["environment."+k] = v
+	}
+	set[worktreeGCEnvConfigKey] = plan.marker
+	for k, v := range set {
+		if info.Config[k] != v {
+			return set, true
+		}
+	}
+	return nil, true // already exactly right: nothing to fold
+}
+
 // ApplyWorktreeGCEnv keeps the reflog-expiry keys as container-level
 // environment.* config in sync with the container's devices: set while it
 // mounts a sibling worktree admin dir read-only, cleared while it does not
@@ -97,7 +155,7 @@ func ApplyWorktreeGCEnv(ctx context.Context, containerName string, logger func(s
 		if prevMarker == "" {
 			foreign, _ := container.ConfigGetExpanded(ctx, containerName, "environment.GIT_CONFIG_COUNT")
 			if foreign != "" {
-				logger(fmt.Sprintf("Warning: environment.GIT_CONFIG_COUNT is set outside coi, so coi left the git config env alone: git keeps expiring %s and %s in this container", gcReflogExpireKey, gcReflogExpireUnreachableKey))
+				logger(foreignCountWarning)
 				return
 			}
 		}

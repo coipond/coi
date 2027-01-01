@@ -148,3 +148,45 @@ func TestBuildContainerEnv_MergesForwardedGitConfig(t *testing.T) {
 		}
 	}
 }
+
+// When the launch's device PATCH folded the decision, the configure phase
+// must not write the gc env again: deleting the flag check in
+// configureContainerRunPhase fails this test.
+func TestConfigureContainerRunPhase_SkipsWhenFolded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	name := "run-gcfolded"
+	logPath := filepath.Join(t.TempDir(), "calls")
+	fakeIncusCases(t, name, gcTestSiblingConfigYAML(), "RUNNING",
+		`  *) echo "$*" >> `+logPath+`; exit 0 ;;
+`)
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := ensureContainerAddress
+	ensureContainerAddress = func(context.Context, string, session.AddressWaitOptions) error {
+		return fmt.Errorf("container got no IPv4 address: %w", container.ErrNoIPv4Address)
+	}
+	t.Cleanup(func() { ensureContainerAddress = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{
+		absWorkspace: t.TempDir(), containerName: name, mgr: container.NewManager(name),
+		worktreeGCEnvFolded: true,
+	}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.configureContainerRunPhase(s).Run(context.Background()) })
+	if got := ExitCodeFor(err); got != 7 {
+		t.Fatalf("configure-container with no address = %v, exit code %d, want 7", err, got)
+	}
+	logged, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	for _, v := range []string{"GIT_CONFIG", "gc.reflogExpire", "worktree_gc_env_keys"} {
+		if strings.Contains(string(logged), v) {
+			t.Errorf("folded launch touched the gc env (%s):\n%s", v, logged)
+		}
+	}
+}

@@ -363,3 +363,69 @@ func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
 		}
 	}
 }
+
+// foldFake adds MountDisksWithConfig to batchFake, recording the folded
+// config and the info the decide callback saw.
+type foldFake struct {
+	batchFake
+	gotCfg  map[string]string
+	gotSeen bool
+}
+
+func (f *foldFake) MountDisksWithConfig(mounts []container.DiskMount, decide func(*container.PatchConfigInfo) map[string]string) error {
+	info := &container.PatchConfigInfo{Devices: map[string]map[string]string{}}
+	for n, d := range f.devices {
+		m := map[string]string{"type": "disk", "source": d.Source, "path": d.Path}
+		if d.Readonly {
+			m["readonly"] = "true"
+		}
+		info.Devices[n] = m
+	}
+	f.gotCfg = decide(info)
+	f.gotSeen = true
+	return f.MountDisks(mounts)
+}
+
+// The batch PATCH carries the git gc env when the container ends up with a
+// read-only sibling admin dir, and MountBatched reports the decision as
+// folded.
+func TestDeviceBatch_FoldsGcEnvIntoPatch(t *testing.T) {
+	f := &foldFake{batchFake: *newBatchFake()}
+	commonName, common := gcTestCommonDevice()
+	sibName, sib := gcTestSiblingDevice(gcTestSibRel)
+	folded, err := MountBatched(f, func(string) {}, func(mgr container.ContainerManager) error {
+		return mgr.(diskBatchMounter).MountDisks([]container.DiskMount{
+			{Name: commonName, Source: common.Source, Path: common.Path},
+			{Name: sibName, Source: sib.Source, Path: sib.Path, Readonly: true},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.gotSeen {
+		t.Fatal("decide never ran")
+	}
+	if len(f.gotCfg) != 6 || f.gotCfg["environment.GIT_CONFIG_COUNT"] != "2" {
+		t.Errorf("folded config = %v", f.gotCfg)
+	}
+	if !folded {
+		t.Error("MountBatched did not report the fold")
+	}
+}
+
+// Without a sibling the PATCH carries no config and the reconciler stays on
+// duty for the clear case.
+func TestDeviceBatch_NoSiblingNoFold(t *testing.T) {
+	f := &foldFake{batchFake: *newBatchFake()}
+	b := newDeviceBatch(f, func(string) {})
+	_ = b.MountDisk("plain", "/src", "/workspace/plain", false, true)
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if f.gotCfg != nil {
+		t.Errorf("no sibling but config folded: %v", f.gotCfg)
+	}
+	if b.gcFolded {
+		t.Error("batch reported a fold it did not make")
+	}
+}

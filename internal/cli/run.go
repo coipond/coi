@@ -590,11 +590,13 @@ func (a *App) resolveContainerWorkspacePath(absWorkspace string, forcePreserve b
 // applyWorkspaceMounts mounts the workspace and all configured additional directories
 // into the container, then applies security (read-only) mounts. For restarted persistent
 // containers it retrieves the existing workspace path from the container config instead.
-func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName, absWorkspace string, containerWorkspacePath *string, mountConfig *session.MountConfig, useShift, rawIdmapActive, wasRestarted bool, worktree *session.GitWorktreeLayout, nestedScan session.NestedGitScan) error {
+// The bool reports whether the device PATCH folded the git reflog-expiry env
+// decision (session.MountBatched).
+func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName, absWorkspace string, containerWorkspacePath *string, mountConfig *session.MountConfig, useShift, rawIdmapActive, wasRestarted bool, worktree *session.GitWorktreeLayout, nestedScan session.NestedGitScan) (bool, error) {
 	if wasRestarted {
 		fmt.Fprintf(os.Stderr, "Reusing existing workspace mount...\n")
 		*containerWorkspacePath = mgr.GetWorkspacePath()
-		return nil
+		return false, nil
 	}
 	return session.MountBatched(mgr, stderrLogFn, func(mgr container.ContainerManager) error {
 		return a.addWorkspaceDevices(mgr, containerName, absWorkspace, *containerWorkspacePath, mountConfig, useShift, rawIdmapActive, worktree, nestedScan)
