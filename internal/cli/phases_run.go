@@ -184,6 +184,35 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 				fmt.Fprintf(os.Stderr, "%s\n", warning)
 			}
 
+			// Refuse a [[mounts]] source that exposes coi's own directory here,
+			// before the launch lock, the slot choice and the image build below:
+			// a build can take minutes and would only end in this refusal. The
+			// trust gate runs in launch-container; FilterTrusted keeps the same
+			// set here, and all four kinds must be passed because the approval
+			// fingerprint covers them together.
+			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
+				mc, err := ParseMountConfig(a.cfg)
+				if err != nil {
+					return nil, fmt.Errorf("invalid mount configuration: %w", err)
+				}
+				sc, err := ParseSocketConfig(a.cfg)
+				if err != nil {
+					return nil, fmt.Errorf("invalid socket configuration: %w", err)
+				}
+				cc, err := ParseCredentialConfig(a.cfg)
+				if err != nil {
+					return nil, fmt.Errorf("invalid credential configuration: %w", err)
+				}
+				if err := session.CheckMountSources(session.TrustedForwarding{
+					Mounts:      mc,
+					Sockets:     sc,
+					Credentials: cc,
+					Ports:       ParsePortConfig(a.cfg),
+				}, s.absWorkspace); err != nil {
+					return nil, err
+				}
+			}
+
 			// Serialise slot selection with concurrent launches of the same
 			// workspace/session_name until our container is up (see
 			// session.AcquireLaunchLock); released by launch-container, or
@@ -276,6 +305,14 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			gated := session.GateTrusted(session.TrustedForwarding{Mounts: mc, Sockets: sc, Credentials: cc, Ports: pc},
 				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), unapprovedDomains, s.wasRestarted, stderrLogFn)
 			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = gated.Mounts, gated.Sockets, gated.Credentials, gated.Ports
+			// The approvals may have changed since validate-env: an image build
+			// can wait minutes for a `coi trust` in another terminal. Check what
+			// the gate keeps, before any container is created or restarted.
+			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
+				if err := session.CheckKeptMountSources(gated.Mounts); err != nil {
+					return nil, err
+				}
+			}
 			// Tool data (opencode's session DB/snapshots) persists on the host
 			// outside the workspace (#929). coi-generated, so added past the
 			// trust gate.

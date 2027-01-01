@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -446,10 +447,11 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 // another tool's memory. The name embeds the config dir, which a declared
 // tool's Validate limits to shell-safe characters; slashes collapse to
 // dashes so the file always sits directly in the home. An empty mark (a
-// clear that died before writing its new owner) names nobody and reads as
-// another session's; a missing mark is different: it means no launch of a
-// coi that writes marks has cleared, restored or created the container
-// yet, e.g. a container from before marks existed.
+// clear that died before writing its new owner) names nobody: a fresh
+// resume reads it as another session's memory with no owner to save for
+// and clears it; a missing mark is different: it means no launch of a coi
+// that writes marks has cleared, restored or created the container yet,
+// e.g. a container from before marks existed.
 func sessionMarkFile(t tool.Tool) string {
 	return ".coi-last-session." + strings.ReplaceAll(strings.TrimPrefix(t.ConfigDirName(), "."), "/", "-")
 }
@@ -464,6 +466,19 @@ func markSessionInContainer(mgr container.ContainerManager, homeDir, sessionID, 
 	_, err := mgr.ExecCommand(fmt.Sprintf("printf %%s %s > %s", sessionID, filepath.Join(homeDir, markName)),
 		container.ExecCommandOptions{User: &uid, Capture: true})
 	return err
+}
+
+// displacedMemory is what containerMemoryNewer learns about the tool memory
+// a fresh resume is about to clear: the session it belongs to, and how new
+// it is. owner is empty when the memory is the resumed session's own or
+// names no safe session id. newest is the newest mtime under the memory
+// paths and newestKnown says the probe measured it; when it did not (no
+// mark, or a find that failed), the caller weighs the age itself before
+// saving.
+type displacedMemory struct {
+	owner       string
+	newest      time.Time
+	newestKnown bool
 }
 
 // containerMemoryNewer decides whether a fresh resume keeps the tool's
@@ -485,25 +500,31 @@ func markSessionInContainer(mgr container.ContainerManager, homeDir, sessionID, 
 // the tool names it either (a container from before marks existed, holding
 // this session's own turns), and restored otherwise (a later session's
 // memory, or one from another container's session, cannot hold this
-// session's turns, and clearing it is what fresh means). An unreadable
-// mark or age counts as keeping: as in savedToolMemory, a check that
-// cannot confirm must not clear the container. known is false when the
-// keep rests on an unreadable or missing mark rather than on proof.
-func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resumeID, containerName string, t tool.Tool) (keep, known bool) {
+// session's turns, and clearing it is what fresh means - after
+// saveDisplacedMemory has saved that later session's unsaved copy first).
+// An unreadable mark or age counts as keeping: as in savedToolMemory, a
+// check that cannot confirm must not clear the container. known is false
+// when the keep rests on an unreadable or missing mark rather than on
+// proof. disp names the session the cleared memory belongs to, set only
+// when keep is false: the mark's id for notowner (with the newest memory
+// mtime, so the caller can weigh it on the host), the newest saved session
+// naming the container for the no-mark verdicts; empty when the memory is
+// the resumed session's own or names no safe session id.
+func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resumeID, containerName string, t tool.Tool) (keep, known bool, disp displacedMemory) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok {
-		return false, true
+		return false, true, displacedMemory{}
 	}
 	if ValidateSessionID(resumeID) != nil {
-		return true, false
+		return true, false, displacedMemory{}
 	}
 	md, err := LoadSessionMetadata(filepath.Join(sessionsDir, resumeID, "metadata.json"))
 	if err != nil {
-		return true, false
+		return true, false, displacedMemory{}
 	}
 	matched, fromMatched, err := memoryMatchTime(md)
 	if err != nil {
-		return true, false
+		return true, false, displacedMemory{}
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
 	paths := make([]string, 0, len(tmp.MemoryPaths()))
@@ -514,47 +535,78 @@ func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resu
 	out, err := mgr.ExecCommand(containerMemoryNewerProbe(paths, filepath.Join(homeDir, sessionMarkFile(t)), resumeID, matched),
 		container.ExecCommandOptions{User: &uid, Capture: true})
 	if err != nil {
-		return true, false
+		return true, false, displacedMemory{}
 	}
 	// The keep may have weighed the saved_at fallback: record it as the
 	// match time, or a second crash would compare against a saved_at this
 	// resume has already moved on from.
-	keepNewer := func() (bool, bool) {
+	keepNewer := func() (bool, bool, displacedMemory) {
 		if !fromMatched {
 			if err := carryMemoryMatched(sessionsDir, resumeID, matched); err != nil {
-				return true, false
+				return true, false, displacedMemory{}
 			}
 		}
-		return true, true
+		return true, true, displacedMemory{}
 	}
-	switch strings.TrimSpace(out) {
-	case "newer":
-		return keepNewer()
-	case "nomark":
-		if md.ContainerName != containerName {
-			return false, true
+	// unmarkedOwner is the newest saved session of the tool naming this
+	// container, when it is not the resumed one: without a mark it is the
+	// only plausible owner of the memory there, and its id must be safe
+	// before a later probe puts it in a container command.
+	unmarkedOwner := func() string {
+		o := newestSessionForContainer(filepath.Dir(sessionsDir), []tool.Tool{t}, containerName)
+		if o.id == "" || o.id == resumeID || ValidateSessionID(o.id) != nil {
+			return ""
 		}
-		// The metadata naming this container is not enough: a later
-		// session of this tool may have used the container too, and its
-		// memory is what stands there. Only the newest saved session
-		// naming the container can own unmarked memory; a scan that names
-		// no owner proves no later session and keeps (a failed check must
-		// not clear).
-		if owner := newestSessionForContainer(filepath.Dir(sessionsDir), []tool.Tool{t}, containerName); owner.id != "" && owner.id != resumeID {
-			return false, true
+		return o.id
+	}
+	out = strings.TrimSpace(out)
+	switch {
+	case out == "newer":
+		return keepNewer()
+	case out == "nomark", out == "nomarkolder":
+		owner := unmarkedOwner()
+		if md.ContainerName != containerName || owner != "" {
+			return false, true, displacedMemory{owner: owner}
+		}
+		if out == "nomarkolder" {
+			// Nothing newer than this session's match time and no other
+			// session names the container: the memory is this session's
+			// own from before the save, so the clear loses nothing.
+			return false, true, displacedMemory{}
 		}
 		// The keep rests on the age and the metadata naming this very
 		// container, not on a mark: say the check could not compare.
 		if !fromMatched {
 			if err := carryMemoryMatched(sessionsDir, resumeID, matched); err != nil {
-				return true, false
+				return true, false, displacedMemory{}
 			}
 		}
-		return true, false
-	case "older", "notowner":
-		return false, true
+		return true, false, displacedMemory{}
+	case out == "older":
+		return false, true, displacedMemory{}
+	case out == "notowner":
+		return false, true, displacedMemory{}
+	case strings.HasPrefix(out, "notowner "):
+		// The mark names another session and the probe printed its newest
+		// memory mtime: two fields (id and mtime) when the find measured
+		// it, one (id alone) when it found nothing or failed. A mark with
+		// any other shape is not a safe id and owns nothing to save for.
+		rest := strings.TrimPrefix(out, "notowner ")
+		disp := displacedMemory{}
+		if f := strings.Fields(rest); len(f) == 2 {
+			disp.owner = f[0]
+			if newest, ok := parseProbeMtime(f[1]); ok {
+				disp.newest, disp.newestKnown = newest, true
+			}
+		} else {
+			disp.owner = rest
+		}
+		if ValidateSessionID(disp.owner) != nil {
+			return false, true, displacedMemory{}
+		}
+		return false, true, disp
 	}
-	return true, false
+	return true, false, displacedMemory{}
 }
 
 // memoryMatchTime returns when the container's memory and the session's
@@ -579,20 +631,49 @@ func memoryMatchTime(md *SessionMetadata) (time.Time, bool, error) {
 
 // containerMemoryNewerProbe is the in-container check of
 // containerMemoryNewer. It first reads the mark: unreadable prints unknown;
-// present and naming another session (or nobody: the empty mark a clear
-// left behind) prints notowner; missing prints nothing yet - the age
-// decides, and a newer memory then prints nomark instead of newer. Then it
-// weighs the tool's memory paths against the threshold, printing newer (or
-// nomark) when any file is newer, older when none is (or no path exists),
-// and unknown when a find itself failed. The paths are home + config dir +
-// memory paths, shell-safe by Validate like clearToolMemory's, and the
-// session id is shell-safe by ValidateSessionID, so no shell-quoting is
-// needed. find compares fractional seconds (GNU findutils 4.10), so the
-// threshold keeps its fraction.
+// present and naming another session prints notowner, the mark content and
+// the newest mtime under the memory paths (an empty mark, the one a clear
+// left behind, prints notowner alone; the mtime is left empty when nothing
+// was found or find failed on a path that exists, so a partly unreadable
+// memory is never mistaken for a dated one - a missing path is normal and
+// does not count); missing prints nothing yet - the age decides, and a newer
+// memory then prints nomark instead of newer. Then it weighs the tool's
+// memory paths against the threshold, printing newer (or nomark) when any
+// file is newer, older (or nomarkolder) when none is (or no path exists),
+// and unknown when a find itself failed. The notowner mtime lets the caller
+// weigh that memory against its owner's match time on the host instead of
+// paying a second exec for it: the walk costs no more here, because the
+// second probe already walked every file when none was newer. The mark
+// content travels through printf, not echo: dash expands backslashes in echo
+// arguments. The paths are home + config dir + memory paths, shell-safe by
+// Validate like clearToolMemory's, and the session id is shell-safe by
+// ValidateSessionID, so no shell-quoting is needed. find compares fractional
+// seconds (GNU findutils 4.10), so the threshold keeps its fraction, and
+// LC_ALL=C keeps %T@ and sort on a plain '.' decimal point.
 func containerMemoryNewerProbe(paths []string, markPath, resumeID string, threshold time.Time) string {
 	return fmt.Sprintf(
-		"if [ ! -e %s ]; then v=nomark; else m=$(cat %s 2>/dev/null) || { echo unknown; exit; }; [ \"$m\" = %s ] || { echo notowner; exit; }; v=newer; fi; for p in %s; do [ -e \"$p\" ] || continue; o=$(find \"$p\" -newermt '@%s' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$o\" ] && { echo $v; exit; }; done; echo older",
-		markPath, markPath, resumeID, strings.Join(paths, " "), formatProbeTime(threshold))
+		"if [ ! -e %s ]; then v=nomark; o=nomarkolder; else m=$(cat %s 2>/dev/null) || { echo unknown; exit; }; [ \"$m\" = %s ] || { n=\"\"; fp=\"\"; for p in %s; do [ -e \"$p\" ] && fp=\"$fp $p\"; done; if [ -n \"$fp\" ]; then mo=$(LC_ALL=C find $fp -printf '%%T@\\n' 2>/dev/null) && n=$(printf '%%s\\n' \"$mo\" | LC_ALL=C sort -n | tail -n1); fi; printf '%%s %%s %%s\\n' notowner \"$m\" \"$n\"; exit; }; v=newer; o=older; fi; for p in %s; do [ -e \"$p\" ] || continue; x=$(find \"$p\" -newermt '@%s' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$x\" ] && { echo $v; exit; }; done; echo $o",
+		markPath, markPath, resumeID, strings.Join(paths, " "), strings.Join(paths, " "), formatProbeTime(threshold))
+}
+
+// parseProbeMtime reads the newest-mtime field the probe prints with
+// notowner: find's %T@, whole seconds plus a fractional part of any length.
+func parseProbeMtime(s string) (time.Time, bool) {
+	secStr, frac, _ := strings.Cut(s, ".")
+	sec, err := strconv.ParseInt(secStr, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var nanos int64
+	if len(frac) > 9 {
+		frac = frac[:9]
+	}
+	if frac != "" {
+		if nanos, err = strconv.ParseInt(frac+strings.Repeat("0", 9-len(frac)), 10, 64); err != nil {
+			return time.Time{}, false
+		}
+	}
+	return time.Unix(sec, nanos), true
 }
 
 // formatProbeTime renders t for find's -newermt '@...': whole seconds plus

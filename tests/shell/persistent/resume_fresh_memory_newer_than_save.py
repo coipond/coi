@@ -27,40 +27,21 @@ import pytest
 
 from support.helpers import (
     calculate_container_name,
-    child_output,
+    child_output_text,
     container_cat,
     exec_in,
     exit_tool_to_bash,
     leave_session,
-    spawn_coi,
+    memory_tools,
+    spawn_shell_ready,
     wait_for,
-    wait_for_container_ready,
     wait_for_container_stopped,
-    wait_for_prompt,
     write_trusted_coi_config,
 )
 
 OLD = "old"
 NEW = "new"
 WARNING = "The container holds memory newer than the saved copy of session"
-
-TOOLS = {
-    "claude": {
-        "seed": {".claude/.credentials.json": '{"marker": "newer-memory"}'},
-        "memory": "/home/code/.claude/history.jsonl",
-    },
-    "codex": {
-        "seed": {".codex/auth.json": '{"tokens": {"access_token": "newer-memory"}}'},
-        "memory": "/home/code/.codex/history.jsonl",
-    },
-}
-
-
-def _text(child):
-    """Everything the spawned coi has printed, ANSI stripped and unwrapped:
-    the pty breaks long lines, so collapse whitespace before searching."""
-    return " ".join(re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", child_output(child)).split())
-
 
 RFC3339 = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
 
@@ -103,18 +84,11 @@ def _wait_matched_at(session_dir, timeout=30):
     return stamp[0]
 
 
-def _start(coi_binary, workspace_dir, env, *args):
-    child = spawn_coi(coi_binary, ["shell", *args], cwd=workspace_dir, env=env, timeout=120)
-    wait_for_container_ready(child, timeout=60)
-    wait_for_prompt(child, timeout=90)
-    return child
-
-
-@pytest.mark.parametrize("tool_name", sorted(TOOLS))
+@pytest.mark.parametrize("tool_name", sorted(memory_tools("newer-memory")))
 def test_resume_fresh_memory_newer_than_save(
     coi_binary, cleanup_containers, workspace_dir, tmp_path, tool_name
 ):
-    spec = TOOLS[tool_name]
+    spec = memory_tools("newer-memory")[tool_name]
     container = calculate_container_name(workspace_dir, 1)
     memory = spec["memory"]
 
@@ -133,7 +107,7 @@ def test_resume_fresh_memory_newer_than_save(
 
     try:
         # === Phase 1: save a session that holds planted memory ===
-        child = _start(coi_binary, workspace_dir, env)
+        child = spawn_shell_ready(coi_binary, workspace_dir, env)
         rc, out = exec_in(
             coi_binary,
             container,
@@ -159,8 +133,8 @@ def test_resume_fresh_memory_newer_than_save(
         first_session = sessions[0]
 
         # === Phase 2: resume, a newer turn, then coi dies without saving ===
-        child = _start(coi_binary, workspace_dir, env, f"--resume={first_session}")
-        assert WARNING not in _text(child), (
+        child = spawn_shell_ready(coi_binary, workspace_dir, env, f"--resume={first_session}")
+        assert WARNING not in child_output_text(child), (
             "the first resume restores the saved copy and must not warn"
         )
         ok, content = container_cat(coi_binary, container, memory, user=1000)
@@ -192,8 +166,8 @@ def test_resume_fresh_memory_newer_than_save(
         assert stopped, f"{container} still running after stop: {last.stdout}{last.stderr}"
 
         # === Phase 3: --resume keeps the newer memory and says so ===
-        child = _start(coi_binary, workspace_dir, env, f"--resume={first_session}")
-        warned = WARNING in _text(child)
+        child = spawn_shell_ready(coi_binary, workspace_dir, env, f"--resume={first_session}")
+        warned = WARNING in child_output_text(child)
         ok, content = container_cat(coi_binary, container, memory, user=1000)
         assert exit_tool_to_bash(child), "the tool did not exit to bash"
         leave_session(child, "sudo poweroff", require_exit=True)
@@ -201,7 +175,9 @@ def test_resume_fresh_memory_newer_than_save(
         assert NEW in content, (
             f"--resume must keep the memory written after the last save: {content!r}"
         )
-        assert warned, f"want the newer-memory warning in the resume output:\n{_text(child)}"
+        assert warned, (
+            f"want the newer-memory warning in the resume output:\n{child_output_text(child)}"
+        )
     finally:
         subprocess.run(
             [coi_binary, "container", "delete", container, "--force"],

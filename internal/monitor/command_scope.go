@@ -17,6 +17,8 @@ const maxShellNesting = 4
 // to an agent) are left out: they are text, not code the process runs. A
 // command that a shell payload runs is also a process of its own, so a pattern
 // this scope misses in the payload is matched in that child's command line.
+// A socat that only reaches loopback addresses (isLoopbackSocat) is left out
+// too: it is local tooling, not a reverse shell.
 type commandScope struct {
 	// heads holds "<program> <first argument>" of each command: the program as
 	// its base name, and also as the kernel process name when that differs.
@@ -24,6 +26,11 @@ type commandScope struct {
 	// bodies holds whole commands whose arguments are code or socat addresses:
 	// an interpreter run with an inline-code flag, powershell or socat.
 	bodies []string
+	// unreadable is set once a shell payload carries an expansion or names a
+	// shell network path: what a word then expands to, what a quoted
+	// substitution runs, and where a redirection then leads, is not readable
+	// from the simple commands splitShellCommands returns.
+	unreadable bool
 }
 
 // interpreterOptions describes the command-line options of an interpreter
@@ -188,6 +195,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	}
 	var w string
 	pos := 0
+	bare := true // no assignment or wrapper option in front of the program
 	for afterWrapper := false; ; {
 		var start int
 		var ok bool
@@ -200,6 +208,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 			continue
 		}
 		if isShellAssignment(w) || afterWrapper && strings.HasPrefix(w, "-") {
+			bare = false
 			continue
 		}
 		if strings.EqualFold(w, "eval") {
@@ -213,6 +222,14 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	interp, isInterp := interpreterFor(prog)
 	if !isInterp {
 		interp, isInterp = interpreterFor(name)
+	}
+
+	// A program word and a kernel name that disagree leave open which program
+	// runs, so only a socat by both is exempt. Its head is left out as well:
+	// "socat -" matches there.
+	if prog == "socat" && (name == "" || name == "socat") &&
+		bare && !s.unreadable && isLoopbackSocat(cmd, pos, depth > 0) {
+		return
 	}
 
 	arg1, _, _, _ := nextShellWord(cmd, pos)
@@ -289,9 +306,25 @@ func stripSocatEscapesShell(cmd string) string {
 
 // addShellCode adds each simple command of a shell payload.
 func (s *commandScope) addShellCode(code string, depth int) {
+	s.unreadable = s.unreadable || strings.ContainsAny(code, "$`") || namesShellNetPath(code)
 	for _, c := range splitShellCommands(code) {
 		s.addCommand(c, "", depth, true)
 	}
+}
+
+// shellQuotingBytes removes the bytes a shell uses to quote or escape words:
+// a line continuation, a backslash escape, and the quote characters.
+var shellQuotingBytes = strings.NewReplacer("\\\n", "", "\\", "", `"`, "", "'", "")
+
+// namesShellNetPath reports whether a shell payload names a bash network
+// path (/dev/tcp/ or /dev/udp/) once its quoting is removed: a redirection
+// through such a path reaches the network whatever the spelling. Stripping
+// the quoting bytes over the whole payload refuses every word a per-word
+// reading refuses, and also the ones a quote opened in a comment or a nested
+// sh -c would leave half-read, with less code.
+func namesShellNetPath(code string) bool {
+	s := shellQuotingBytes.Replace(code)
+	return strings.Contains(s, "/dev/tcp/") || strings.Contains(s, "/dev/udp/")
 }
 
 // shellPayload returns the code of a shell run as `sh [options] -c <code>`:
@@ -438,10 +471,19 @@ func joinShellWords(s string) string {
 // nextShellWord returns the next shell word of s at or after from, with its
 // quotes and backslash escapes removed, and its start and end offsets in s.
 // ok is false when only whitespace is left. An unclosed quote runs to the end.
+// A backslash-newline is a line continuation: it joins the words around it,
+// exactly as a shell reads it.
 func nextShellWord(s string, from int) (word string, start, end int, ok bool) {
 	i := from
-	for i < len(s) && isShellSpace(s[i]) {
-		i++
+	for {
+		for i < len(s) && isShellSpace(s[i]) {
+			i++
+		}
+		if i+1 < len(s) && s[i] == '\\' && s[i+1] == '\n' {
+			i += 2
+			continue
+		}
+		break
 	}
 	if i >= len(s) {
 		return "", i, i, false
@@ -469,6 +511,10 @@ func nextShellWord(s string, from int) (word string, start, end int, ok bool) {
 			i++
 		case '\\':
 			if i+1 < len(s) {
+				if s[i+1] == '\n' {
+					i += 2
+					continue
+				}
 				b.WriteByte(s[i+1])
 			}
 			i += 2
