@@ -28,7 +28,6 @@ def test_snapshot_help(coi_binary):
     assert "delete" in result.stdout
     assert "info" in result.stdout
 
-    # Verify the help scopes snapshots to the container's own state
     assert "host-mounted" in result.stdout
     assert "does not capture" in result.stdout
     assert "does not roll them back" in result.stdout
