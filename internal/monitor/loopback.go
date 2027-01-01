@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"net"
 	"regexp"
 	"strings"
 )
@@ -270,4 +271,60 @@ func loopbackSocatAddrOptsOk(listen bool, opts string) bool {
 		}
 	}
 	return !listen || bind
+}
+
+// pythonStringHostRe finds a string literal that is a whole host: the way a
+// Python one-liner spells a socket address (`connect(("127.0.0.1", 8000))`,
+// `('localhost', 22)`). The literal must be host bytes and carry a dot or a
+// colon, or be the word localhost, so a bare word, a path or a sentence is not
+// read as an address. The caller has lower-cased the command.
+var pythonStringHostRe = regexp.MustCompile(`["']([a-z0-9._:\[\]-]*[.:][a-z0-9._:\[\]-]*|localhost)["']`)
+
+// pythonWildcardBindRe finds an empty host in a socket address: `bind(("",
+// 8000))` listens on every interface, so it can reach an attacker.
+var pythonWildcardBindRe = regexp.MustCompile(`["']['"]\s*,`)
+
+// pythonVisibleHosts returns the hosts a Python one-liner shows, each with a
+// port it carries removed: every host:port endpoint in the line (a URL, a bare
+// argument) and every string literal that is a whole host. A literal whose
+// last label is a source or data extension is a file name, not a host, as the
+// network gate already reads it. A wildcard bind is returned as "", so the
+// caller sees an address that is not loopback.
+func pythonVisibleHosts(cmdLower string) []string {
+	hosts := hostPortHosts(cmdLower)
+	for _, m := range pythonStringHostRe.FindAllStringSubmatch(cmdLower, -1) {
+		host := m[1]
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !hostIsFileName(host) {
+			hosts = append(hosts, host)
+		}
+	}
+	if pythonWildcardBindRe.MatchString(cmdLower) {
+		hosts = append(hosts, "")
+	}
+	return hosts
+}
+
+// isLoopbackPython reports whether a Python one-liner shows at least one
+// address and every address it shows is a literal loopback one: a probe of the
+// agent's own services. The answer is false, which keeps the CRITICAL level,
+// when no address is visible, when one is not loopback (a remote name or IP, a
+// wildcard bind) or when one does not read as a literal host. It reads what the
+// command line shows and nothing else, which is what makes it decidable: the
+// lower level it answers for takes the cost of a false alarm away (the
+// container is paused, not killed) and never lets a flagged command go
+// unreported.
+func isLoopbackPython(cmdLower string) bool {
+	hosts := pythonVisibleHosts(cmdLower)
+	if len(hosts) == 0 {
+		return false
+	}
+	for _, host := range hosts {
+		if !isStrictLoopbackHost(host) {
+			return false
+		}
+	}
+	return true
 }

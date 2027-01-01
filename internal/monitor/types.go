@@ -58,6 +58,12 @@ type ProcessThreat struct {
 	Pattern    string   `json:"pattern"`         // "nc -e", "bash -i", etc.
 	Indicators []string `json:"indicators"`      // List of suspicious patterns matched
 	Class      string   `json:"class,omitempty"` // Reverse-shell pattern class (see ReverseShellClass*); "" = strong/unambiguous
+
+	// PythonLoopback is set when a Python one-liner match shows loopback
+	// addresses only: Analyze reports it as HIGH, so the container is paused
+	// rather than killed. It is a level choice, not evidence, so it is not part
+	// of the audit record.
+	PythonLoopback bool `json:"-"`
 }
 
 // FilesystemThreat represents suspicious file access

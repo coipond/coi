@@ -31,6 +31,9 @@ type commandScope struct {
 	// substitution runs, and where a redirection then leads, is not readable
 	// from the simple commands splitShellCommands returns.
 	unreadable bool
+	// pythonCode is set when the command line runs a Python interpreter with an
+	// inline-code option (python -c), at any nesting this scope reads.
+	pythonCode bool
 }
 
 // interpreterOptions describes the command-line options of an interpreter
@@ -46,13 +49,16 @@ type interpreterOptions struct {
 	// stop lists the letters after which the remaining words are arguments of
 	// a module (python -m), not interpreter options.
 	stop string
+	// python is true for the interpreters that run Python: their inline code
+	// is the code isLoopbackPython reads addresses from.
+	python bool
 }
 
 // interpreters maps an interpreter, by name without its version suffix
 // (python3.12 is python), to its options.
 var interpreters = map[string]interpreterOptions{
-	"python": {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
-	"pypy":   {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
+	"python": {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m", python: true},
+	"pypy":   {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m", python: true},
 	"perl":   {code: "e", value: "I"},
 	"ruby":   {code: "e", value: "ICEr"},
 	// php -B, -R and -E run code before, for each and after input lines.
@@ -271,6 +277,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	case isInterp:
 		if hasCodeOption(cmd, pos, interp) {
 			s.bodies = append(s.bodies, strings.ToLower(cmd))
+			s.pythonCode = s.pythonCode || interp.python
 		}
 	case isRenamedSocat(cmd, pos):
 		s.bodies = append(s.bodies, stripSocatEscapesShell(strings.ToLower(cmd)))

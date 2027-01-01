@@ -24,7 +24,9 @@ type Detector struct {
 	// [monitoring] reverse_shell_one_liners knob. The empty string means
 	// "off" — do not emit these at all. Defaults to CRITICAL. The unambiguous
 	// class (nc -e, /dev/tcp/, socat EXEC:, bash -i, ...) is always CRITICAL and
-	// unaffected by this setting.
+	// unaffected by this setting, except a Python one-liner that shows loopback
+	// addresses only: that one never rises above HIGH (see
+	// ProcessThreat.PythonLoopback).
 	reverseShellOneLinerLevel ThreatLevel
 
 	// rejectedBurst rates connections the firewall rejects.
@@ -175,6 +177,11 @@ func (d *Detector) Analyze(snapshot MonitorSnapshot) []ThreatEvent {
 					continue
 				}
 				level = d.reverseShellOneLinerLevel
+			}
+			// A Python one-liner that reaches this machine only is stopped, not
+			// killed: HIGH pauses the container under auto_pause_on_high.
+			if level == ThreatLevelCritical && rs.PythonLoopback {
+				level = ThreatLevelHigh
 			}
 			threats = append(threats, newThreatEvent(snapshot.Timestamp, level, "process", "Reverse shell detected", fmt.Sprintf("Process '%s' (PID %d) matches reverse shell pattern '%s'",
 				rs.Command, rs.PID, rs.Pattern), Evidence{Process: &rs}))

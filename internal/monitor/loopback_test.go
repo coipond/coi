@@ -164,3 +164,45 @@ func TestLoopbackExemptionScenarios(t *testing.T) {
 		}
 	}
 }
+
+// isLoopbackPython reads the addresses a Python one-liner shows: a socket tuple
+// (`("127.0.0.1", 8000)`), a host:port endpoint (a URL, a bare argument) and
+// the word localhost. Every one of them must be a literal loopback host, so a
+// remote name or IP, a wildcard bind (0.0.0.0, ::, an empty host), an address
+// that does not read as a host, and showing no address at all all answer false.
+func TestIsLoopbackPython(t *testing.T) {
+	socket := func(addr string) string {
+		return `python3 -c import socket; s=socket.socket(); s.connect(` + addr + `)`
+	}
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{socket(`("127.0.0.1",8000)`), true},
+		{socket(`('localhost', 8000)`), true},
+		{socket(`("::1",8000)`), true},
+		{socket(`("[::1]",8000)`), true},
+		{socket(`("127.1",5432)`), true},
+		{socket(`("127.0.0.1:8000")`), true},
+		{`python3 -c import socket; print(socket.socket().connect_ex(("localhost",3000))) # 127.0.0.1:3000`, true},
+		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); t.connect(("localhost",5432))`, true},
+		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); open("config.json")`, true},
+		{socket(`("10.0.0.1",4444)`), false},
+		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); r.connect(("evil.example.com",4444))`, false},
+		{`python3 -c import socket; s=socket.socket()`, false},
+		{socket(`(h,p)`), false},
+		{socket(`(os.environ["rhost"],4444)`), false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("0.0.0.0",31337))`, false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("::",8000))`, false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("",8000))`, false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("",8000)); s.connect(("127.0.0.1",8000))`, false},
+		{socket(`("127.0.0.1.evil.com",1)`), false},
+		{socket(`("localhost.example.com",1)`), false},
+		{socket(`("127.0.0.256",1)`), false},
+		{socket(`("evil.com:4444")`), false},
+	} {
+		if got := isLoopbackPython(tc.cmd); got != tc.want {
+			t.Errorf("isLoopbackPython(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
