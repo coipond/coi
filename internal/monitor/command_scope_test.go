@@ -131,6 +131,24 @@ func TestIsSocatNetAddr(t *testing.T) {
 		{`t\cp:10.0.0.1:4444`, true},
 		{`e\xec:sh`, false},
 		{`t\cpSocket:10.0.0.1:4444`, false},
+		// socat's number parser reads a numeric port past leading whitespace
+		// and a single '+' (probed with socat 1.8.1.1); it refuses them
+		// before a service name, inside the digits or after them.
+		{"tcp:10.0.0.1:+4444", true},
+		{"tcp:10.0.0.1: 4444", true},
+		{"tcp:10.0.0.1:  +4444", true},
+		{"tcp:10.0.0.1:\t4444", true},
+		{`tcp:10.0.0.1:\ 4444`, true},
+		{`tcp:10.0.0.1:" 4444"`, true},
+		{`tcp:10.0.0.1:' 4444'`, true},
+		{"tcp-listen:+4444", true},
+		{"tcp-listen: 4444", true},
+		{"tcp:10.0.0.1:+ 4444", false},
+		{"tcp:10.0.0.1:++4444", false},
+		{"tcp:10.0.0.1:4444 ", false},
+		{"tcp:10.0.0.1:44 44", false},
+		{"tcp:10.0.0.1: http", false},
+		{"tcp:10.0.0.1:+http", false},
 		{"", false},
 	} {
 		if got := isSocatNetAddr(tc.arg); got != tc.want {

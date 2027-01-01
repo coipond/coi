@@ -147,6 +147,11 @@ func TestSplitCmdline(t *testing.T) {
 			input: []byte("sh\x00-c\x00\x00x\x00"),
 			want:  []string{"sh", "-c", "", "x"},
 		},
+		{
+			name:  "empty first word",
+			input: []byte("\x00tcp:h:p\x00exec:sh\x00"),
+			want:  []string{"", "tcp:h:p", "exec:sh"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -349,6 +354,18 @@ func TestSocatNetAddrRe(t *testing.T) {
 		`x tcp6:[2001:db8::1]"":4455`: true,
 		`x tcp:127.0.0.1:""4455`:      true,
 		`x tcp-l:""4455`:              true,
+		// socat's number parser reads a numeric port past leading whitespace
+		// and a single '+' (probed with socat 1.8.1.1); it refuses them
+		// before a service name or a second '+'.
+		`x tcp:10.0.0.1:+4455`:        true,
+		`x tcp:10.0.0.1: 4455`:        true,
+		`x tcp:10.0.0.1:  +4455`:      true,
+		`x tcp-listen:+4455`:          true,
+		`x tcp-listen: 4455`:          true,
+		`x tcp:10.0.0.1:+ 4455`:       false,
+		`x tcp:10.0.0.1:++4455`:       false,
+		`x tcp:10.0.0.1: http`:        false,
+		`x tcp:10.0.0.1:+http`:        false,
 		`x tcp6:"["::1]:4455`:         false,
 		`x tcp:"10.0.0.1':4444`:       false,
 		`x tcp:'10.0.0.1":4444`:       false,
