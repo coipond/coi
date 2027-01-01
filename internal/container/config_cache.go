@@ -66,9 +66,9 @@ func configCacheGeneration() uint64 {
 	return configCacheGen
 }
 
-// cacheInstanceJSON keeps the own config and devices of name from output, its
+// cacheContainerJSON keeps the own config and devices of name from output, its
 // `/1.0/instances/<name>` JSON. gen is the generation from before that read.
-func cacheInstanceJSON(name, output string, gen uint64) {
+func cacheContainerJSON(name, output string, gen uint64) {
 	var inst struct {
 		Config  map[string]string            `json:"config"`
 		Devices map[string]map[string]string `json:"devices"`

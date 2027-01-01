@@ -2168,7 +2168,7 @@ func ContainerFullJSON(containerName string) (string, error) {
 	gen := configCacheGeneration()
 	output, err := incusQuery(query)
 	if err == nil {
-		cacheInstanceJSON(containerName, output, gen)
+		cacheContainerJSON(containerName, output, gen)
 	}
 	return output, err
 }

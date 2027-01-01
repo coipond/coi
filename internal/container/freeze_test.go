@@ -342,11 +342,11 @@ esac`)
 }
 
 // An answer that a config change overtook is not kept.
-func TestCacheInstanceJSON_DropsAStaleAnswer(t *testing.T) {
+func TestCacheContainerJSON_DropsAStaleAnswer(t *testing.T) {
 	gen := configCacheGeneration()
 	invalidateConfigCache()
 	t.Cleanup(invalidateConfigCache)
-	cacheInstanceJSON("c1", `{"devices":{}}`, gen)
+	cacheContainerJSON("c1", `{"devices":{}}`, gen)
 	configCacheMu.Lock()
 	defer configCacheMu.Unlock()
 	if len(configCache) != 0 {
