@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // execEnvSecret holds bytes a naive quoting would break on.
@@ -210,6 +211,43 @@ func TestExecArgsCaptureStreams_EnvReachesCommandOffArgv(t *testing.T) {
 		t.Errorf("output = %q, want %q", out, execEnvSecret+"\n")
 	}
 	assertNoSecretOnArgv(t, logPath, execEnvSecret)
+}
+
+// The [exec] limits run the exec through another path than the unlimited one.
+func TestExecArgs_LimitedEnvReachesCommandOffArgv(t *testing.T) {
+	requireExecTimeoutTools(t)
+	for _, tc := range []struct {
+		name string
+		opts ExecCommandOptions
+	}{
+		{"timeout", ExecCommandOptions{Timeout: 30 * time.Second}},
+		{"max_output", ExecCommandOptions{MaxOutput: 1000}},
+	} {
+		tc.opts.Env = map[string]string{"SECRET": execEnvSecret}
+		t.Run("capture "+tc.name, func(t *testing.T) {
+			logPath := fakeRunningIncus(t)
+			capture, err := NewManager("c1").ExecArgsCaptureResult([]string{"printenv", "SECRET"}, tc.opts)
+			if err != nil || capture.Stdout != execEnvSecret+"\n" {
+				t.Errorf("capture = %+v, err = %v, want the command to see %q", capture, err, execEnvSecret)
+			}
+			assertNoSecretOnArgv(t, logPath, execEnvSecret)
+		})
+	}
+	t.Run("streamed timeout", func(t *testing.T) {
+		logPath := fakeRunningIncus(t)
+		out := filepath.Join(t.TempDir(), "out")
+		_, err := NewManager("c1").ExecArgsStreamed(
+			[]string{"sh", "-c", `printf %s "$SECRET" > "$1"`, "sh", out},
+			ExecCommandOptions{Env: map[string]string{"SECRET": execEnvSecret}, Timeout: 30 * time.Second},
+		)
+		if err != nil {
+			t.Fatalf("ExecArgsStreamed: %v", err)
+		}
+		if got, _ := os.ReadFile(out); string(got) != execEnvSecret {
+			t.Errorf("command saw SECRET=%q, want %q", got, execEnvSecret)
+		}
+		assertNoSecretOnArgv(t, logPath, execEnvSecret)
+	})
 }
 
 func TestExecCommand_NoEnvRunsCommandUnwrapped(t *testing.T) {

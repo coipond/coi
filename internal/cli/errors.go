@@ -22,6 +22,7 @@ const (
 	ExitAddressPoolExhausted = 6   // incus network had no free address for the container
 	ExitNoIPv4Address        = 7   // started container never got an IPv4 address despite a DHCP renewal and one restart
 	ExitMaxDuration          = 124 // coi run stopped at max_duration, as timeout(1)
+	ExitExecTimeout          = 124 // coi container exec stopped at [exec] timeout, as timeout(1)
 )
 
 // ExitCodeError is returned by commands that need to exit with a specific

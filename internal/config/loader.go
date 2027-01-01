@@ -524,6 +524,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	sanitizeUntrustedExec(&fileCfg.Exec, src)
 	sanitizeUntrustedIncus(&fileCfg.Incus, src)
 	sanitizeUntrustedMonitoring(fileCfg, src)
 
@@ -854,6 +855,27 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
 			"COI_CONFIG to apply it.\n", src.path)
 	c.StoppedOlderThan = ""
+}
+
+// sanitizeUntrustedExec drops `[exec] timeout` and `[exec] max_output` from
+// an untrusted source: a cloned repo must not decide when coi stops your
+// commands or how much of their output you see. nil is a no-op.
+func sanitizeUntrustedExec(e *ExecConfig, src untrustedSource) {
+	if e == nil {
+		return
+	}
+	if e.Timeout != "" {
+		const why = "it changes when coi container exec stops a command"
+		src.refuse("exec.timeout", why)
+		warnUntrustedIgnored("exec.timeout", why, src.path)
+		e.Timeout = ""
+	}
+	if e.MaxOutput != nil {
+		const why = "it changes how much command output coi container exec keeps"
+		src.refuse("exec.max_output", why)
+		warnUntrustedIgnored("exec.max_output", why, src.path)
+		e.MaxOutput = nil
+	}
 }
 
 // sanitizeUntrustedIncus drops the whole [incus] section from an untrusted
@@ -1842,6 +1864,7 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
 		sanitizeUntrustedClean(profileCfg.Clean, src)
+		sanitizeUntrustedExec(profileCfg.Exec, src)
 		sanitizeUntrustedIncus(profileCfg.Incus, src)
 		// Drop the section, do not keep it as an empty one: coi profile info
 		// prints a section whenever the pointer is set.
