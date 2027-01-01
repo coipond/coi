@@ -89,9 +89,16 @@ type SetupOptions struct {
 	// session-mark phase records a new session's id in a container the launch
 	// creates, so a later fresh resume can tell whose memory the container
 	// holds; empty skips the mark.
-	SessionID             string
-	ResumeFromID          string
-	Slot                  int
+	SessionID    string
+	ResumeFromID string
+	Slot         int
+	// ProfileName and ProfileFromDefault are the profile this launch
+	// resolved ("" when none). A displaced memory save records them for a
+	// session that has no metadata of its own, so the resume command it
+	// prints finds the session again: a profile can select the tool, and
+	// with it the sessions directory the resume reads.
+	ProfileName           string
+	ProfileFromDefault    bool
 	MountConfig           *MountConfig              // Multi-mount support
 	UntrustedRefusals     []config.UntrustedRefusal // Settings refused from untrusted config, recorded in the audit log
 	UnapprovedDomains     []UnapprovedDomains       // allowed_domains lists of untrusted sources not approved, recorded in the audit log

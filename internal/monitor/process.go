@@ -679,16 +679,37 @@ func isLoopbackHost(host string) bool {
 	if host == "localhost" || host == "localhost." {
 		return true
 	}
+	ip := literalHostIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}
+
+// isStrictLoopbackHost reports whether host is a literal address of this
+// machine alone: "localhost" or a loopback IP (127.0.0.0/8, ::1), also in a
+// numeric IPv4 shorthand (127.1). Unlike isLoopbackHost the unspecified
+// addresses (0.0.0.0, ::, 0) are not loopback: a listener bound to one
+// answers on every interface, so it can reach an attacker.
+func isStrictLoopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if host == "localhost" || host == "localhost." {
+		return true
+	}
+	ip := literalHostIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// literalHostIP parses host as a literal IP address: a standard form
+// (net.ParseIP) or an inet_aton shorthand (127.1, 0x7f.1, 0). It returns nil
+// for a name and for a shorthand that inet_aton would reject (127.0.0.256,
+// 127.): the resolver looks such a string up as a name and it may resolve
+// anywhere.
+func literalHostIP(host string) net.IP {
 	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsUnspecified()
+		return ip
 	}
-	// inet_aton forms (127.1, 0x7f.1, 0): only a VALID address counts. An
-	// invalid one (127.0.0.256, 127., 127..1) isn't parsed as an IP by the
-	// resolver, so it is looked up as a name and may resolve anywhere.
 	if v, ok := inetAton(host); ok {
-		return v>>24 == 127 || v == 0
+		return net.IPv4(byte(v>>24), byte(v>>16), byte(v>>8), byte(v)) //nolint:gosec // G115: v is a full IPv4 address, each shift extracts one octet
 	}
-	return false
+	return nil
 }
 
 // inetAtonPartRe is one inet_aton number: decimal, octal or 0x-hex.

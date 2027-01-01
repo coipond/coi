@@ -39,10 +39,8 @@ from support.helpers import (
     exec_in,
     exit_tool_to_bash,
     leave_session,
-    spawn_coi,
-    wait_for_container_ready,
+    spawn_shell_ready,
     wait_for_container_stopped,
-    wait_for_prompt,
     write_trusted_coi_config,
 )
 
@@ -120,13 +118,6 @@ def _wait_for_saved_sessions(sessions_dir, config_dir, count, timeout=30):
         time.sleep(0.5)
 
 
-def _start(coi_binary, workspace_dir, env, *args):
-    child = spawn_coi(coi_binary, ["shell", *args], cwd=workspace_dir, env=env, timeout=120)
-    wait_for_container_ready(child, timeout=60)
-    wait_for_prompt(child, timeout=90)
-    return child
-
-
 @pytest.mark.parametrize("stop", ["exit", "poweroff"])
 @pytest.mark.parametrize("tool_name", sorted(TOOLS))
 def test_fresh_tool_memory_persistent(
@@ -150,7 +141,7 @@ def test_fresh_tool_memory_persistent(
 
     try:
         # === Phase 1: install something and leave memory behind ===
-        child = _start(coi_binary, workspace_dir, env)
+        child = spawn_shell_ready(coi_binary, workspace_dir, env)
         reset_on_first_start = _context_says_reset(coi_binary, container)
         plant = " && ".join(
             f"mkdir -p $(dirname {p}) && echo {OLD} > {p}"
@@ -166,7 +157,7 @@ def test_fresh_tool_memory_persistent(
         assert not reset_on_first_start, f"{CONTEXT} must not claim a reset on the first start"
 
         # === Phase 2: a new session keeps the container, not the memory ===
-        child = _start(coi_binary, workspace_dir, env)
+        child = spawn_shell_ready(coi_binary, workspace_dir, env)
         installed_kept = container_path_exists(coi_binary, container, INSTALLED)
         cred_kept = container_path_exists(coi_binary, container, spec["cred"])
         memory_left = [p for p in spec["memory"] if _has_old(coi_binary, container, p)]
@@ -189,7 +180,7 @@ def test_fresh_tool_memory_persistent(
         assert reset_on_fresh, f"{CONTEXT} should say the tool's memory was reset"
 
         # === Phase 3: --resume brings the first session's memory back ===
-        child = _start(coi_binary, workspace_dir, env, f"--resume={first_session}")
+        child = spawn_shell_ready(coi_binary, workspace_dir, env, f"--resume={first_session}")
         memory_missing = [p for p in spec["memory"] if not _has_old(coi_binary, container, p)]
         _, setup_after_resume = container_cat(coi_binary, container, spec["setup"], user=1000)
         later_after_resume = container_path_exists(coi_binary, container, spec["later"])

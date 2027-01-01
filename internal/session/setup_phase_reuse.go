@@ -194,6 +194,15 @@ func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 	st.opts.CredentialConfig = gated.Credentials
 	st.opts.Network.Ports = gated.Ports
 
+	// The approvals may have changed since the launch's early check: an image
+	// build can wait minutes for a `coi trust` in another terminal. Check what
+	// the gate keeps, before the container is created.
+	if !st.opts.Security.Config.IsAllowCoiDirMountsEnabled() {
+		if err := CheckKeptMountSources(st.opts.MountConfig); err != nil {
+			return nil, err
+		}
+	}
+
 	// On reuse, [[mounts]] devices persist from creation and are never re-added
 	// (like mount-trust above), so a changed per-mount `shift` would otherwise
 	// be a silent no-op. Warn when an attached mount device's shift no longer

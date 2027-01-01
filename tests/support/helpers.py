@@ -786,6 +786,39 @@ def child_output(child):
     return ""
 
 
+def spawn_shell_ready(coi_binary, workspace_dir, env, *args):
+    """Spawn `coi shell` in workspace_dir with env and extra args, and wait
+    until the container is ready and the prompt has appeared. Returns the
+    child."""
+    child = spawn_coi(coi_binary, ["shell", *args], cwd=workspace_dir, env=env, timeout=120)
+    wait_for_container_ready(child, timeout=60)
+    wait_for_prompt(child, timeout=90)
+    return child
+
+
+def child_output_text(child):
+    """child_output with ANSI stripped and unwrapped: the pty breaks long
+    lines, so collapse whitespace before searching."""
+    return " ".join(re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", child_output(child)).split())
+
+
+def memory_tools(marker):
+    """The claude and codex seed/memory map shared by the fresh-memory resume
+    tests. Each seed file carries the marker so a test can tell its own
+    memory from another session's; memory is the file the test plants and
+    reads back to see whose conversation the container holds."""
+    return {
+        "claude": {
+            "seed": {".claude/.credentials.json": f'{{"marker": "{marker}"}}'},
+            "memory": "/home/code/.claude/history.jsonl",
+        },
+        "codex": {
+            "seed": {".codex/auth.json": f'{{"tokens": {{"access_token": "{marker}"}}}}'},
+            "memory": "/home/code/.codex/history.jsonl",
+        },
+    }
+
+
 def wait_for_bash_ready(child, timeout=30):
     """Poll until the pane's bash runs a command: the echoed input holds
     "4100+23", only bash prints 4123 (the dummy echoes input back). Return
