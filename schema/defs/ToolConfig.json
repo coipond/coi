@@ -36,7 +36,7 @@
     "memory": {
       "type": "string",
       "enum": ["keep", "fresh", ""],
-      "description": "Tool memory in a reused persistent container: \"keep\" (default) keeps the tool's conversation history and memory from earlier sessions; \"fresh\" removes them before a new session (not --resume/--continue), keeping everything else in the container (installed packages, files, tool settings and credentials). Saved sessions on the host stay listed and resumable."
+      "description": "Tool memory in a reused persistent container: \"keep\" (default) keeps the tool's conversation history and memory from earlier sessions; \"fresh\" removes them before a new session (not --resume/--continue), keeping everything else in the container (installed packages, files, tool settings and credentials). Saved sessions on the host stay listed and resumable. A fresh resume that removes memory a later session left in the container saves that session's unsaved copy into it first."
     },
     "context_file": {
       "type": "string",

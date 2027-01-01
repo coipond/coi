@@ -245,3 +245,32 @@ func TestConfigureSessionPhase_PassesSessionID(t *testing.T) {
 		t.Errorf("SetupOptions.SessionID = %q, want the shell's session id %q", s.setupOpts.SessionID, s.sessionID)
 	}
 }
+
+// The launch profile reaches session.Setup, which records it for a session
+// saved without metadata of its own and repeats it in the resume command.
+func TestConfigureSessionPhase_PassesProfile(t *testing.T) {
+	for _, fromDefault := range []bool{false, true} {
+		t.Run(fmt.Sprintf("from default %v", fromDefault), func(t *testing.T) {
+			fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"coi-default"}]}]' ;;
+`)
+			a := &App{cfg: loadOnDemandWithProfiles(t, "", nil)}
+			cmd := &cobra.Command{Use: "shell"}
+			cmd.Flags().StringVar(&a.profile, "profile", "", "")
+			cmd.Flags().StringVar(&a.resume, "resume", "", "")
+			cmd.Flags().StringVar(&a.continueSession, "continue", "", "")
+			cmd.Flags().IntVar(&a.slot, "slot", 0, "")
+			a.profile, a.profileFromDefault = "work", fromDefault
+			s := &shellState{absWorkspace: t.TempDir()}
+			teardown, err := a.configureSessionPhase(cmd, s).Run(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer teardown()
+			if s.setupOpts.ProfileName != "work" || s.setupOpts.ProfileFromDefault != fromDefault {
+				t.Errorf("SetupOptions profile = %q from default %v, want %q from default %v", s.setupOpts.ProfileName, s.setupOpts.ProfileFromDefault, "work", fromDefault)
+			}
+		})
+	}
+}

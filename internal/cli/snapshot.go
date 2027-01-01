@@ -21,8 +21,12 @@ var snapshotCmd = &cobra.Command{
 	Short: "Manage container snapshots",
 	Long: `Manage Incus container snapshots for checkpointing, rollback, and branching.
 
-Snapshots capture the complete container state including all files and session data.
-This enables agent workflows to experiment with different approaches and roll back
+Snapshots capture the container's own state: installed packages, configuration and
+files written inside the container. The workspace and other host-mounted directories
+(extra mounts, some tools' session storage) are not part of the container's disk: a
+snapshot does not capture them and a restore does not roll them back.
+
+Snapshots let agent workflows experiment with different approaches and roll back
 if needed.
 
 Examples:

@@ -370,6 +370,8 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				SessionID:             s.sessionID,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
+				ProfileName:           a.profile,
+				ProfileFromDefault:    a.profileFromDefault,
 				MountConfig:           mountConfig,
 				UntrustedRefusals:     a.cfg.UntrustedRefusals(),
 				UnapprovedDomains:     unapprovedDomains,
