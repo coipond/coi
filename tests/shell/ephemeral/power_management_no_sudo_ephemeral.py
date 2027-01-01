@@ -4,7 +4,8 @@ Test for power management commands without sudo.
 Tests that:
 1. shutdown, poweroff, and reboot resolve to the /usr/local/bin wrappers
 2. --help prints the accepted forms and leaves the container running
-3. arguments the wrappers cannot honor exit 2 and leave the container running
+3. arguments the wrappers cannot honor exit 2 and the host sees the
+   container still running
 4. poweroff works without a sudo prefix: no "Access denied" error and the
    container is stopped and removed
 """
@@ -19,6 +20,7 @@ from support.helpers import (
     exit_tool_to_bash,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
@@ -41,7 +43,7 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
     4. --help on each wrapper prints the accepted forms and exits 0, and the
        container is still running
     5. shutdown -c, shutdown +10, shutdown -r now, poweroff -f and reboot -f
-       each exit 2 without powering off, and the container is still running
+       each exit 2, and the host sees the container still running
     6. Power off without sudo and verify the container is removed - every
        wrapper runs `sudo /usr/local/libexec/coi-power`, so this proves the
        sudo path for all three commands
@@ -126,6 +128,15 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
         time.sleep(2)
 
         rejects_ok = wait_for_text_in_monitor(monitor, "REJECTS_OK_99", timeout=20)
+
+    # systemctl --force poweroff queues the job and returns, so the marker can
+    # print before a wrongly-accepted form's stop lands. Poll for STOPPED for
+    # 5 s: a queued poweroff arrives inside the window, and the last status
+    # must still be Running.
+    status = wait_for_incus_status(container_name, "STOPPED", timeout=5)
+    assert status == "Running", (
+        f"the rejected forms must not power off the container (status: {status})"
+    )
 
     # === Phase 6: Test actual poweroff without sudo (cleanup) ===
 
