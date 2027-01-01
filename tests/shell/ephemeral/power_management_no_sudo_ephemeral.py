@@ -4,7 +4,7 @@ Test for power management commands without sudo.
 Tests that:
 1. shutdown, poweroff, and reboot resolve to the /usr/local/bin wrappers
 2. --help prints the accepted forms and leaves the container running
-3. arguments the wrappers cannot honour exit 2 and leave the container running
+3. arguments the wrappers cannot honor exit 2 and leave the container running
 4. poweroff works without a sudo prefix: no "Access denied" error and the
    container is stopped and removed
 """
@@ -111,7 +111,7 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
 
         help_ok = wait_for_text_in_monitor(monitor, "HELP_OK_99", timeout=20)
 
-    # === Phase 5: arguments the wrappers cannot honour exit 2 ===
+    # === Phase 5: arguments the wrappers cannot honor exit 2 ===
 
     with with_live_screen(child) as monitor:
         time.sleep(1)

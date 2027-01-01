@@ -593,7 +593,7 @@ WRAPPER_EOF
     chmod 755 /usr/local/libexec/coi-power
 
     # Argument gate shared by the wrappers below. They act on the whole
-    # container at once, so scheduled and forced forms cannot be honoured:
+    # container at once, so scheduled and forced forms cannot be honored:
     # anything but the accepted forms is refused here, before sudo or any
     # power call. Exit codes: 0 run the power action, 10 --help was printed
     # (the wrapper exits 0), 2 the arguments were rejected.
