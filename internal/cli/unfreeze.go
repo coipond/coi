@@ -78,11 +78,13 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
 
+	// Read with the masks, before the resume drops the config cache.
+	reasonKeys := container.StateReasonKeysSet(context.Background(), name)
 	if err := a.resumeFrozenContainer(cmd, name); err != nil {
 		return fmt.Errorf("failed to unfreeze container: %w", err)
 	}
 
-	if err := container.ClearStateReason(context.Background(), name); err != nil {
+	if err := container.UnsetStateReasonKeys(context.Background(), name, reasonKeys); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
 	}
 
