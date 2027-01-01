@@ -3,7 +3,9 @@ package monitor
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -545,18 +547,33 @@ func procStartTime(dir string) (uint64, error) {
 	return strconv.ParseUint(fields[19], 10, 64)
 }
 
+// maxFDScanEntries bounds how many entries of a process's fd list holdsInode
+// inspects. A process with more open files than this is not treated as the
+// tool's own open, which keeps the check's cost bounded; no account tool
+// holds anywhere near this many open files.
+const maxFDScanEntries = 1024
+
 // holdsInode reports whether the process whose /proc directory is dir
 // already has an open file on the inode. A descriptor that vanished during
 // the scan (ENOENT) is skipped; any other error means the list cannot be
-// read.
+// read. A process with more than maxFDScanEntries open files is refused.
 func holdsInode(dir string, key inodeKey) (bool, error) {
-	entries, err := os.ReadDir(dir + "/fd")
+	f, err := os.Open(dir + "/fd")
 	if err != nil {
 		return false, err
 	}
-	for _, e := range entries {
+	defer f.Close()
+
+	names, err := f.Readdirnames(maxFDScanEntries + 1)
+	if len(names) > maxFDScanEntries {
+		return false, fmt.Errorf("%s/fd: more than %d open files", dir, maxFDScanEntries)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	for _, n := range names {
 		var stat unix.Stat_t
-		if err := unix.Stat(filepath.Join(dir, "fd", e.Name()), &stat); err != nil {
+		if err := unix.Stat(filepath.Join(dir, "fd", n), &stat); err != nil {
 			if err == unix.ENOENT {
 				continue
 			}

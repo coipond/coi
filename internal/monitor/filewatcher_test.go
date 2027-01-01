@@ -942,6 +942,35 @@ func TestAccountWrites(t *testing.T) {
 			t.Error("an fd entry that cannot be stat-ed was skipped")
 		}
 	})
+	t.Run("too many open files refused", func(t *testing.T) {
+		fds := map[string]string{}
+		for i := 0; i <= maxFDScanEntries; i++ {
+			fds[strconv.Itoa(i)] = other
+		}
+		mk(24, tool, procStatLine(24, "useradd", 5000), fds)
+		a := newAccountWrites()
+		if a.opened(24, key) {
+			t.Error("an open by a process over the fd bound was exempted")
+		}
+	})
+	t.Run("fd list at the bound scanned", func(t *testing.T) {
+		fds := map[string]string{}
+		for i := 0; i < maxFDScanEntries; i++ {
+			fds[strconv.Itoa(i)] = other
+		}
+		mk(25, tool, procStatLine(25, "useradd", 5000), fds)
+		a := newAccountWrites()
+		if !a.opened(25, key) {
+			t.Error("an open by a process at the fd bound was not exempted")
+		}
+	})
+	t.Run("bound stays small", func(t *testing.T) {
+		// The point of the bound is that one scan stays quick: a bound this
+		// large would let a single check read a million entries.
+		if maxFDScanEntries > 4096 {
+			t.Errorf("maxFDScanEntries = %d, the fd scan must stay bounded", maxFDScanEntries)
+		}
+	})
 	t.Run("close matches recorded open", func(t *testing.T) {
 		mk(22, tool, procStatLine(22, "useradd", 5000), empty)
 		a := newAccountWrites()
