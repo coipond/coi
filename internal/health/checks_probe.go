@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -694,17 +693,7 @@ func CheckHostCredentialIsolation(imageName string, policy container.HardeningPo
 // Process monitoring reads /proc on the host filtered by container cgroup membership,
 // so this check verifies the host walk succeeds — not that ps runs inside the container.
 func CheckProcessMonitoringCapability(imageName string) HealthCheck {
-	// Any running container will do: wait for a frozen one (see
-	// container.RunningNames) only when no other is listed as running.
-	statuses, err := container.ListContainerStatuses("")
-	isRunning := func(c container.ContainerStatus) bool { return container.StatusIsRunning(c.Status) }
-	if i := slices.IndexFunc(statuses, isRunning); i >= 0 {
-		statuses = statuses[i : i+1]
-	}
-	var running []string
-	if err == nil {
-		running, err = container.RunningNames(statuses)
-	}
+	running, err := container.ListRunningContainerNames("")
 	if err != nil {
 		return HealthCheck{
 			Name:    "process_monitoring",

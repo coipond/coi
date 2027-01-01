@@ -3,12 +3,8 @@ package cli
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/coipond/coi/internal/container"
 )
 
 func TestShutdown_RejectsUsageErrorsBeforeIncus(t *testing.T) {
@@ -195,70 +191,5 @@ func TestShutdown_ProtectedGracefulStopFailureIsNotShutdown(t *testing.T) {
 	}
 	if !strings.Contains(errMsg, "delete-protected and was not stopped") {
 		t.Errorf("stderr lacks the not-stopped warning:\n%s", errMsg)
-	}
-}
-
-// A container that is frozen only while a mask is set again gets the graceful
-// stop, not the forced one of a frozen container.
-func TestShutdown_WaitsOutAMomentaryFreeze(t *testing.T) {
-	const name = "coi-abc12345-1"
-	frozen := filepath.Join(t.TempDir(), "frozen")
-	logPath := fakeDeleteIncus(t, `  *"--columns=ns4"*) if [ -f `+frozen+` ]; then echo "`+name+`,FROZEN,"; else echo "`+name+`,RUNNING,"; fi ;;`, name)
-	setupProfilesHome(t, nil, noSudoConfig)
-	if err := os.WriteFile(frozen, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	release := container.LockFreeze(t.Context(), name)
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		_ = os.Remove(frozen)
-		release()
-	}()
-	if err := executeArgs(t, "shutdown", "--force", name); err != nil {
-		t.Fatal(err)
-	}
-	if got := callsMatching(t, logPath, "stop "+name); len(got) != 1 || strings.Contains(got[0], "--force") {
-		t.Errorf("stop calls = %q, want one graceful stop", got)
-	}
-	wantFreezeLockFree(t, name)
-}
-
-// A graceful stop that hangs until the timeout is followed by a forced one
-// only when the container still runs. The status read for that must not wait
-// for the freeze lock, which the command itself holds.
-func TestShutdown_Timeout(t *testing.T) {
-	const name = "coi-abc12345-90"
-	for status, want := range map[string]struct { // the status at the timeout
-		forced bool
-		output string
-	}{
-		"RUNNING": {true, "Timeout reached, force-killing"},
-		"STOPPED": {false, "Container stopped during timeout"},
-		"FROZEN":  {false, "Container stopped during timeout"},
-	} {
-		t.Run(status, func(t *testing.T) {
-			setupProfilesHome(t, nil, noSudoConfig+"[container]\nshutdown_timeout = 1\n")
-			stopping := filepath.Join(t.TempDir(), "stopping")
-			logPath := fakeIncusCases(t, name, "config:\n  security.protection.delete: \"true\"\ndevices: {}\n", "RUNNING", `  *" stop "*--force*) ;;
-  *" stop "*) : > `+stopping+`; exec sleep 5 ;;
-  *"list "*"--columns=ns"*) [ -f `+stopping+` ] && echo "`+name+`,`+status+`" || echo "`+name+`,RUNNING" ;;
-`)
-			start := time.Now()
-			out := captureOutput(t, &os.Stdout, func() {
-				if err := executeArgs(t, "shutdown", "--force", name); err != nil {
-					t.Error(err)
-				}
-			})
-			if took := time.Since(start); took > 30*time.Second {
-				t.Errorf("took %s: waited for its own lock", took)
-			}
-			b, _ := os.ReadFile(logPath)
-			if forced := strings.Contains(string(b), "stop "+name+" --force"); forced != want.forced {
-				t.Errorf("forced stop = %v, want %v; calls:\n%s", forced, want.forced, b)
-			}
-			if !strings.Contains(out, want.output) {
-				t.Errorf("output = %q, want %q", out, want.output)
-			}
-		})
 	}
 }

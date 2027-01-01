@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -83,7 +82,7 @@ func (a *App) workspaceFreezeTarget() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to list containers: %w", err)
 	}
-	statuses, err := container.ListContainerStatuses(session.ContainerPattern())
+	runningNames, err := container.ListRunningContainerNames(session.ContainerPattern())
 	if err != nil {
 		return "", fmt.Errorf("failed to list containers: %w", err)
 	}
@@ -91,10 +90,11 @@ func (a *App) workspaceFreezeTarget() (string, error) {
 	for _, name := range sessions {
 		inWorkspace[name] = true
 	}
-	statuses = slices.DeleteFunc(statuses, func(c container.ContainerStatus) bool { return !inWorkspace[c.Name] })
-	running, err := container.RunningNames(statuses)
-	if err != nil {
-		return "", fmt.Errorf("failed to list containers: %w", err)
+	var running []string
+	for _, name := range runningNames {
+		if inWorkspace[name] {
+			running = append(running, name)
+		}
 	}
 	switch len(running) {
 	case 0:
@@ -115,7 +115,6 @@ func freezeContainer(cmd *cobra.Command, name string) error {
 	if !isCoiContainerName(name) {
 		return fmt.Errorf("%s is not a Coi container (its name does not start with %q)", name, session.GetContainerPrefix())
 	}
-	defer container.LockFreeze(cmd.Context(), name)()
 	status, listed, err := container.ListedStatus(name)
 	if err != nil {
 		return fmt.Errorf("failed to check container %s: %w", name, err)

@@ -327,7 +327,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// session — launchOrReuseContainer refuses it below — and its live
 			// port forwards must not be yanked here.)
 			if s.wasRestarted {
-				if running, err := mgr.Running(); err == nil && !running {
+				if running, _ := mgr.Running(); !running {
 					logFn := stderrLogFn
 					session.RemoveStalePortDevices(mgr, logFn)
 				}

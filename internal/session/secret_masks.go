@@ -170,7 +170,7 @@ func ensureMaskSources() (emptyFile, emptyDir string, err error) {
 // unmount it and read the real file underneath. It protects the agent's normal
 // reads/writes, not a deliberate root-level unmount. The kernel also detaches
 // the mount when the host replaces the file; SecretMaskWatcher sets it again,
-// and the new file is readable until it has frozen the container.
+// and the new file is readable until then.
 func SetupSecretMasks(mgr container.ContainerDevices, workspacePath, containerWorkspacePath string, secretPaths []string, useShift bool) (masked, skipped []string, err error) {
 	masks, skipped := expandSecretPaths(workspacePath, secretPaths)
 	if len(masks) == 0 {

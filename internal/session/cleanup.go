@@ -539,7 +539,7 @@ func Cleanup(opts CleanupOptions) error {
 		confirmation := stopConfirmed
 		if known && !running {
 			confirmation = confirmStopped(func() (string, bool, error) {
-				return container.SettledStatus(opts.ContainerName)
+				return container.ListedStatus(opts.ContainerName)
 			}, stopConfirmTimeout)
 			if confirmation == stopStale {
 				running = true

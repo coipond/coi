@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -66,16 +65,9 @@ var policyIntact = network.PolicyIntact
 // var so tests can pin the answer.
 var nftUsable = network.NftUsable
 
-// errNotFrozen is the error of unfreezeContainer for a container in any other
-// state.
-var errNotFrozen = errors.New("not frozen")
-
 // unfreezeContainer resumes one frozen container with its secret_paths files
 // hidden and under its network policy (see resumeFrozenContainer).
 func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
-	release := container.LockFreeze(context.Background(), name)
-	defer func() { release() }()
-
 	// Check if container exists and is frozen
 	status, err := getContainerStatus(name)
 	if err != nil {
@@ -83,11 +75,15 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	}
 
 	if !container.StatusIsFrozen(status) {
-		return fmt.Errorf("container %s is %w (status: %s)", name, errNotFrozen, status)
+		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
 
-	if err := a.resumeFrozenContainer(cmd, name, &release); err != nil {
+	if err := a.resumeFrozenContainer(cmd, name); err != nil {
 		return fmt.Errorf("failed to unfreeze container: %w", err)
+	}
+
+	if err := container.ClearStateReason(context.Background(), name); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
 	}
 
 	fmt.Fprintf(os.Stderr, "Unfroze container: %s\n", name)
@@ -106,20 +102,9 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 // verifiably complete policy; with a policy nft cannot enforce the container
 // would run unfiltered: either way the container stays frozen and the error
 // names the cause and the way out. Its secret_paths masks are set again first
-// (rehideBeforeResume), and its freeze reason is cleared after the resume.
-// Containers outside coi's naming scheme are resumed as they are. The caller
-// names the command in the error.
-//
-// release is the caller's hold on the freeze lock. It is let go during a
-// policy rebuild, which takes longer than others wait for the lock while the
-// container runs, and then replaced by a new one.
-func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string, release *func()) error {
-	ctx := context.Background() // a cancelled command must still refreeze
-
-	// Read once, up front: every change drops the config cache.
-	reason, reasonErr := container.ConfigGet(ctx, name, container.StateReasonConfigKey)
-	reasonKeys := container.StateReasonKeysSet(ctx, name)
-
+// (rehideBeforeResume). Containers outside coi's naming scheme are resumed as
+// they are. The caller names the command in the error.
+func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string) error {
 	if isCoiContainerName(name) {
 		if err := rehideBeforeResume(name); err != nil {
 			return err
@@ -162,28 +147,15 @@ func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string, release *fu
 		}
 	}
 
-	if _, err := container.IncusOutput("start", name); err != nil {
+	_, err := container.IncusOutput("start", name)
+	if err != nil {
 		return err
-	}
-	// Before the lock is released: a freeze during the rebuild sets its own
-	// reason, which must stay.
-	if err := container.UnsetStateReasonKeys(ctx, name, reasonKeys); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
 	}
 
 	if rebuildPolicy {
-		(*release)()
-		err := applyStartedIsolation(cmd, name, policyCfg)
-		*release = container.LockFreeze(ctx, name)
-		if err != nil {
-			already, pauseErr := container.Freeze(ctx, name)
-			if pauseErr != nil {
+		if err := applyStartedIsolation(cmd, name, policyCfg); err != nil {
+			if _, pauseErr := container.IncusOutput("pause", name); pauseErr != nil {
 				return fmt.Errorf("failed to apply network isolation (%v), and failed to refreeze the container: %v", err, pauseErr)
-			}
-			if !already && reasonErr == nil && reason != "" {
-				if err := container.SetStateReason(ctx, name, container.StateReason(reason)); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: Failed to record why %s is frozen: %v\n", name, err)
-				}
 			}
 			return fmt.Errorf("failed to apply network isolation, container left frozen: %v", err)
 		}
@@ -193,7 +165,7 @@ func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string, release *fu
 
 // rehideBeforeResume sets the secret_paths masks of the frozen container name
 // again: the host may have replaced a file since. On an error the container
-// must stay frozen. The caller holds the freeze lock.
+// must stay frozen.
 func rehideBeforeResume(name string) error {
 	if !container.HasSecretMasks(name) {
 		return nil
@@ -245,11 +217,7 @@ func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 		}
 
 		if container.StatusIsFrozen(status) {
-			err := a.unfreezeContainer(cmd, name)
-			if errors.Is(err, errNotFrozen) {
-				continue // it was frozen only for a moment
-			}
-			if err != nil {
+			if err := a.unfreezeContainer(cmd, name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to unfreeze %s: %v\n", name, err)
 				failedNames = append(failedNames, name)
 			} else {

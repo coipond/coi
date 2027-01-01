@@ -138,7 +138,6 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 
 	case ThreatLevelHigh:
 		if r.autoPauseOnHigh {
-			defer container.LockFreeze(ctx, r.containerName)()
 			// Frozen by an earlier pause or by the user (`coi freeze`): only
 			// log. Asked each time, so a pause after `coi unfreeze` still fires.
 			return r.pauseOnThreat(ctx, threat, r.containerFrozen(ctx))
@@ -149,15 +148,12 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 
 	case ThreatLevelCritical:
 		if r.autoKillOnCritical {
-			release := container.LockFreeze(ctx, r.containerName)
-			defer release()
 			// A persistent container holds the user's work: pause it, so a
 			// false positive cannot delete it. Asked now, as `coi persist`
 			// can mark a running container.
 			if persistent, frozen := r.persistentState(ctx); persistent {
 				return r.pauseOnThreat(ctx, threat, frozen)
 			}
-			release()
 			threat.Action = "killed"
 			r.alert(threat)
 			if err := r.logThreat(threat); err != nil {
@@ -228,14 +224,19 @@ func (r *Responder) pauseOnThreat(ctx context.Context, threat ThreatEvent, alrea
 
 // pauseContainer pauses the container and records threat as the reason.
 func (r *Responder) pauseContainer(ctx context.Context, threat ThreatEvent) error {
-	already, err := container.Freeze(ctx, r.containerName)
+	// Use IncusOutputWithStderr to capture error messages from Incus
+	// (like "already frozen" which goes to stderr)
+	output, err := container.IncusOutputWithStderrContext(ctx, "pause", r.containerName)
 	if err != nil {
-		return fmt.Errorf("failed to pause container: %w", err)
-	}
-	if already {
 		// Frozen since containerFrozen looked: whoever froze it set the
-		// reason.
-		return nil
+		// reason. Incus returns "The container is already frozen"; the
+		// message may be in err.Error() or in the combined output.
+		errStr := err.Error() + " " + output
+		if strings.Contains(errStr, "already frozen") ||
+			strings.Contains(errStr, "already paused") {
+			return nil
+		}
+		return fmt.Errorf("failed to pause container: %w", err)
 	}
 
 	// The pause already holds; a failed write must not undo or fail it.
@@ -382,7 +383,6 @@ func (r *Responder) stopAndDelete(callerCtx context.Context, detached bool) erro
 	// kept: surface it as its own outcome — the stop neutralized the threat,
 	// so the caller must not report a kill failure (the persistent path of
 	// the monitor normally pauses such containers before this call).
-	defer container.LockFreezeForStop(ctx, r.containerName, true)()
 	if _, err := container.IncusOutputContext(ctx, "delete", "--force", r.containerName); err != nil && !container.IsNotFoundErr(err) {
 		if container.IsDeleteProtectedErr(err) {
 			return container.SentinelError(container.ErrDeleteProtected,

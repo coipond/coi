@@ -81,21 +81,15 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Shutting down container %s (timeout: %ds)...\n", name, shutdownTimeout)
 		mgr := container.NewManager(name)
 
-		// Before the state is read: a container that is frozen only for a moment
-		// must get the graceful stop. Held for all stops below, which use
-		// StopLocked.
-		release := container.LockFreezeForStop(cmd.Context(), name, false)
 		state, containerIP, err := stateAndFirewallIP(mgr)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  Warning: Failed to check if %s exists: %v\n", name, err)
 			notShutdown = append(notShutdown, name)
-			release()
 			continue
 		}
 		if !state.Exists {
 			fmt.Fprintf(os.Stderr, "  Warning: Container %s does not exist\n", name)
 			notShutdown = append(notShutdown, name)
-			release()
 			continue
 		}
 
@@ -105,7 +99,7 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 			fmt.Printf("  Attempting graceful shutdown...\n")
 			gracefulDone := make(chan error, 1)
 			go func() {
-				gracefulDone <- mgr.StopLocked(false) // graceful stop
+				gracefulDone <- mgr.Stop(false) // graceful stop
 			}()
 
 			// Wait for graceful stop or timeout
@@ -119,10 +113,9 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 				}
 			case <-time.After(time.Duration(shutdownTimeout) * time.Second):
 				// Check if container stopped during timeout (avoids spurious errors)
-				// Not Running(): it waits for the lock held here.
-				if status, _, _ := container.ListedStatus(name); container.StatusIsRunning(status) {
+				if stillRunning, _ := mgr.Running(); stillRunning {
 					fmt.Printf("  Timeout reached, force-killing...\n")
-					if err := mgr.StopLocked(true); err != nil {
+					if err := mgr.Stop(true); err != nil {
 						fmt.Fprintf(os.Stderr, "  Warning: Force stop failed: %v\n", err)
 						stopFailed = true
 					}
@@ -136,14 +129,12 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 			// A frozen container is not Running but its processes are only
 			// suspended — a graceful shutdown cannot reach them, so the force
 			// stop is the shutdown.
-			if err := mgr.StopLocked(true); err != nil {
+			if err := mgr.Stop(true); err != nil {
 				fmt.Fprintf(os.Stderr, "  Warning: Failed to stop %s: %v\n", name, err)
 				stopFailed = true
 			}
 			recordUserStop(cmd.Context(), name, "  ")
 		}
-
-		release()
 
 		// Clean up nft rules BEFORE deleting container
 		cleanupContainerFirewall(name, containerIP)

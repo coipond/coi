@@ -212,22 +212,8 @@ type aliasedContainers []aliasedContainer
 
 // withAlias returns the names of the containers whose alias is alias and
 // whose status the first of matches that accepts any of them accepts, and
-// that match's state. It settles the statuses of these containers first (see
-// container.SettleStatuses): the lock of any other one must not hold it up.
+// that match's state.
 func (cs aliasedContainers) withAlias(alias string, matches []statusMatch) ([]string, string) {
-	var at []int
-	var statuses []container.ContainerStatus
-	for i, c := range cs {
-		if c.alias == alias {
-			at = append(at, i)
-			statuses = append(statuses, container.ContainerStatus{Name: c.name, Status: c.status})
-		}
-	}
-	if settled, err := container.SettleStatuses(statuses); err == nil {
-		for i, c := range settled {
-			cs[at[i]].status = c.Status
-		}
-	}
 	for _, m := range matches {
 		var names []string
 		for _, c := range cs {

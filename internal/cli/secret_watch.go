@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -17,7 +16,8 @@ import (
 // secretMaskState is what the watch over a container's secret_paths masks
 // needs (session.SecretMaskWatcher).
 type secretMaskState struct {
-	// Since is when the container was about to start with its masks set.
+	// Since is when the container was about to start with its masks set. It
+	// tells one start from another (secretMasksChanged).
 	Since time.Time `json:"since"`
 	// Terminal is the terminal that started the session ("" for none). A
 	// supervisor has none of its own.
@@ -144,7 +144,6 @@ func startSecretMaskSupervisor(a *App, containerName string, since time.Time) er
 func startSecretMaskWatch(ctx context.Context, containerName string, state secretMaskState, logf func(string)) (stop func()) {
 	w := &session.SecretMaskWatcher{
 		ContainerName: containerName,
-		Since:         state.Since,
 		Warn:          logf,
 		OnRehidden: func(paths []string) {
 			msg := secretsRehiddenMessage(paths)
@@ -157,7 +156,7 @@ func startSecretMaskWatch(ctx context.Context, containerName string, state secre
 			writeTerminal(state.Terminal, fmt.Sprintf("\r\n\r\n*** SECURITY: %s ***\r\n\r\n", msg))
 		},
 		OnStopForced: func() {
-			msg := fmt.Sprintf("Forced the stop of container %s: it came while a secret_paths mask was being set again, and Incus cannot resume a container that is stopping.", containerName)
+			msg := fmt.Sprintf("Forced the stop of container %s: the host replaced a secret_paths file while it was stopping, and Incus cannot hide the new one then.", containerName)
 			logf(msg)
 			writeTerminal(state.Terminal, "\r\n"+msg+"\r\n")
 		},
@@ -172,9 +171,6 @@ func secretsRehiddenMessage(paths []string) string {
 
 // secretsExposedMessage tells the user that a mask could not be set again.
 func secretsExposedMessage(containerName string, err error, frozen bool) string {
-	if errors.Is(err, session.ErrStopPending) {
-		return fmt.Sprintf("Container %s hangs: it got a stop while a secret_paths mask was being set again (%v). End it with: coi container stop --force %s", containerName, err, containerName)
-	}
 	if !frozen {
 		return fmt.Sprintf("A secret_paths mask could not be set again after a change on the host (%v), and container %s could not be frozen: it can read the file. Stop it with: coi shutdown %s", err, containerName, containerName)
 	}

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1297,8 +1296,7 @@ func lookupNetworkGateway(networkName string) (string, error) {
 
 // otherContainersRunning parses the JSON output of `incus list --format=json`
 // and reports whether any container other than excludeName is currently Running.
-// On JSON parse failure, or when a status cannot be settled, it returns true
-// (conservative: keep bridge rules).
+// On JSON parse failure it returns true (conservative: keep bridge rules).
 func otherContainersRunning(jsonOutput, excludeName string) bool {
 	var containers []struct {
 		Name  string `json:"name"`
@@ -1309,16 +1307,10 @@ func otherContainersRunning(jsonOutput, excludeName string) bool {
 	if err := json.Unmarshal([]byte(jsonOutput), &containers); err != nil {
 		return true // conservative: can't confirm no other containers, keep rules
 	}
-	var statuses []container.ContainerStatus
 	for _, c := range containers {
-		if c.Name != excludeName {
-			statuses = append(statuses, container.ContainerStatus{Name: c.Name, Status: c.State.Status})
+		if c.Name != excludeName && container.StatusIsRunning(c.State.Status) {
+			return true
 		}
 	}
-	running := func(c container.ContainerStatus) bool { return container.StatusIsRunning(c.Status) }
-	if slices.ContainsFunc(statuses, running) {
-		return true // whatever the frozen ones are
-	}
-	statuses, err := container.SettleStatuses(statuses)
-	return err != nil || slices.ContainsFunc(statuses, running)
+	return false
 }

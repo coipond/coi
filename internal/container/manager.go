@@ -110,18 +110,7 @@ func (m *Manager) Stop(force bool) error {
 	if force {
 		return StopContainer(m.ContainerName)
 	}
-	defer LockFreezeForStop(context.Background(), m.ContainerName, false)()
 	return incusExecClassified(stopArgs(context.Background(), m.ContainerName, false)...)
-}
-
-// StopLocked is Stop for a caller that holds the freeze lock and knows that
-// the container runs, or forces the stop: a graceful stop resumes a frozen
-// container (see stopArgs).
-func (m *Manager) StopLocked(force bool) error {
-	if force {
-		return incusExecClassified("stop", m.ContainerName, "--force")
-	}
-	return incusExecClassified("stop", m.ContainerName)
 }
 
 // Delete deletes the container
@@ -396,6 +385,13 @@ func (m *Manager) DiskDevices() (map[string]DiskDevice, error) {
 		return nil, err
 	}
 	return diskDevicesFrom(devices), nil
+}
+
+// FreshDiskDevices is DiskDevices without the config cache, which does not see
+// what another process changed in the last seconds.
+func (m *Manager) FreshDiskDevices() (map[string]DiskDevice, error) {
+	invalidateConfigCache()
+	return m.DiskDevices()
 }
 
 // AppliedState is what an instance actually runs with, profile-inherited

@@ -135,11 +135,6 @@ frozen, and nothing about it can be verified.`,
 			return err
 		}
 
-		// Until the container runs: one that the secret_paths watch froze for a
-		// moment must not be resumed before its mask is set.
-		release := container.LockFreeze(cmd.Context(), name)
-		defer func() { release() }()
-
 		if err := session.RefuseMovedMountSources(name, session.MountSourcesRemedy(name, true)); err != nil {
 			return err
 		}
@@ -172,12 +167,11 @@ frozen, and nothing about it can be verified.`,
 		}
 
 		var startedAt time.Time
-		frozen := listed && container.StatusIsFrozen(status)
-		if frozen {
+		if listed && container.StatusIsFrozen(status) {
 			// incus start unfreezes a frozen container, so the policy gate
 			// must run before it: a container whose policy cannot be verified
 			// or rebuilt stays frozen, the same rule as `coi unfreeze`.
-			if err := app.resumeFrozenContainer(cmd, name, &release); err != nil {
+			if err := app.resumeFrozenContainer(cmd, name); err != nil {
 				return fmt.Errorf("failed to start container: %w", err)
 			}
 		} else {
@@ -191,7 +185,6 @@ frozen, and nothing about it can be verified.`,
 			if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
 				return fmt.Errorf("failed to start container: %w", err)
 			}
-			release()
 
 			// A stop removes the container's firewall rules (they are keyed by
 			// an IP and a veth that the next start replaces), so a bare start
@@ -204,7 +197,7 @@ frozen, and nothing about it can be verified.`,
 				return stopUnisolated(name, err)
 			}
 		}
-		if isCoiContainerName(name) && !frozen { // the resume cleared it
+		if isCoiContainerName(name) {
 			if err := container.ClearStateReason(cmd.Context(), name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to clear the stop reason: %v\n", err)
 			}

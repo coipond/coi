@@ -75,22 +75,6 @@ func (a *App) attachCommand(cmd *cobra.Command, args []string) error {
 		}
 
 		fmt.Printf("Attaching to %s (slot %d)...\n", targetContainer, attachSlot)
-	} else if len(args) > 0 {
-		// If container name provided, use it (with alias resolution)
-		targetContainer = args[0]
-		if resolved, err := alias.ResolveAliasForRunning(targetContainer); err == nil {
-			targetContainer = resolved
-		} else if !alias.IsContainerName(targetContainer) {
-			return err
-		}
-		// Verify it exists and is running
-		running, err := container.ContainerRunning(targetContainer)
-		if err != nil {
-			return fmt.Errorf("failed to list containers: %w", err)
-		}
-		if !running {
-			return fmt.Errorf("container %s not found or not running", targetContainer)
-		}
 	} else {
 		names, err := container.ListRunningContainerNames(session.ContainerPattern())
 		if err != nil {
@@ -98,7 +82,26 @@ func (a *App) attachCommand(cmd *cobra.Command, args []string) error {
 		}
 		target, running := selectAttachTarget(names)
 
-		if target != "" {
+		// If container name provided, use it (with alias resolution)
+		if len(args) > 0 {
+			targetContainer = args[0]
+			if resolved, err := alias.ResolveAliasForRunning(targetContainer); err == nil {
+				targetContainer = resolved
+			} else if !alias.IsContainerName(targetContainer) {
+				return err
+			}
+			// Verify it exists and is running
+			found := false
+			for _, c := range running {
+				if c == targetContainer {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("container %s not found or not running", targetContainer)
+			}
+		} else if target != "" {
 			// Auto-attach if only one session
 			targetContainer = target
 			fmt.Printf("Attaching to %s...\n", targetContainer)

@@ -1674,7 +1674,6 @@ func ConfigureNetworkdIPv4Only(containerName string) error {
 
 // StopContainer stops a container
 func StopContainer(containerName string) error {
-	defer LockFreezeForStop(context.Background(), containerName, true)()
 	return incusExecClassified("stop", containerName, "--force")
 }
 
@@ -1687,15 +1686,12 @@ func StopContainer(containerName string) error {
 // The captured stdout is returned, and on failure the *ExitError carries the
 // subprocess stderr, so the caller can route both to the session log.
 func StopContainerQuiet(ctx context.Context, containerName string, force bool) (string, error) {
-	defer LockFreezeForStop(ctx, containerName, force)()
 	return IncusOutputContext(ctx, stopArgs(ctx, containerName, force)...)
 }
 
 // stopArgs returns the `incus stop` arguments. A graceful stop resumes a
 // frozen container first, which would show a secret_paths file that the host
-// replaced meanwhile, so one with secret masks is stopped by force. The caller
-// holds the freeze lock: a container that is frozen only for a moment gets the
-// graceful stop.
+// replaced meanwhile, so one with secret masks is stopped by force.
 func stopArgs(ctx context.Context, containerName string, force bool) []string {
 	if !force && HasSecretMasks(containerName) {
 		status, listed, err := ListedStatusContext(ctx, containerName)
@@ -1734,7 +1730,6 @@ func HasSecretMasks(containerName string) bool {
 // still have come up: some hosts report a soft start error, so it is polled
 // like a failed start before the error is returned.
 func RestartContainer(containerName string) error {
-	defer LockFreezeForStop(context.Background(), containerName, true)()
 	err := IncusExecQuiet("restart", containerName, "--force")
 	if err == nil || IsNetworkDeviceStartFailure(err) {
 		return err
@@ -1751,17 +1746,15 @@ func RestartContainer(containerName string) error {
 
 // DeleteContainer deletes a container forcefully
 func DeleteContainer(containerName string) error {
-	defer LockFreezeForStop(context.Background(), containerName, true)()
 	return IncusExecQuiet("delete", containerName, "--force")
 }
 
 // ContainerRunning checks if a container is running. It asks Incus for the
 // name and status columns only (CSV): `--format=json` makes the daemon fetch
 // the full instance state (disk usage, network counters, processes), which
-// was a measurable part of every launch and exit for a yes/no answer. A
-// container that is frozen only for a moment is running (see SettleStatuses).
+// was a measurable part of every launch and exit for a yes/no answer.
 func ContainerRunning(containerName string) (bool, error) {
-	status, listed, err := SettledStatus(containerName)
+	status, listed, err := ListedStatus(containerName)
 	return listed && StatusIsRunning(status), err
 }
 
@@ -2141,17 +2134,6 @@ func parseStatusesCSV(output string) []ContainerStatus {
 // narrowed by an Incus name filter.
 func ListRunningContainerNames(filter string) ([]string, error) {
 	statuses, err := ListContainerStatuses(filter)
-	if err != nil {
-		return nil, err
-	}
-	return RunningNames(statuses)
-}
-
-// RunningNames returns the names of the running containers in statuses, the
-// answer of a listing. Pass only the containers that matter: the lock of a
-// frozen one can hold it up (see SettleStatuses).
-func RunningNames(statuses []ContainerStatus) ([]string, error) {
-	statuses, err := SettleStatuses(statuses)
 	if err != nil {
 		return nil, err
 	}

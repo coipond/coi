@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,20 +31,20 @@ import (
 var secretWatchPoll = 2 * time.Second
 
 // Setting masks again is tried secretMaskAttempts times, secretMaskRetryWait
-// apart after an error.
+// apart after an error. The files can be read until then, so the wait is short.
 const secretMaskAttempts = 5
 
-var secretMaskRetryWait = 500 * time.Millisecond
+var secretMaskRetryWait = 200 * time.Millisecond
 
 // errSecretKeepsChanging reports a path that was replaced again during every
 // attempt to mask it.
 var errSecretKeepsChanging = errors.New("the file is replaced again and again")
 
-// ErrStopPending is OnFailed's error for a container that got a stop while it
-// was frozen: Incus then refuses to resume it, so only a forced stop helps.
-var ErrStopPending = errors.New("the container is stopping")
+// stopGrace is how long a container that is already stopping may take to end
+// before its stop is forced, when a mask cannot be set again.
+var stopGrace = 5 * time.Second
 
-// forceStopWait bounds the forced stop of such a container.
+// forceStopWait bounds that forced stop.
 const forceStopWait = time.Minute
 
 // fileID tells a file from another one at the same path. The birth time is
@@ -72,8 +73,9 @@ type secretMaskSet struct {
 	shift              bool
 	paths              []string              // workspace-relative
 	covered            map[string]maskedFile // by path; an entry that differs from the host is stale
-	// unsure holds the paths whose file may have been replaced, but it is not
-	// known: they are masked again without reporting a replacement.
+	// unsure holds the paths that may have lost their mask although their file
+	// looks the same. To set a mask again, Incus first removes the one that is
+	// there, so dropHidden looks at the container's mounts before that.
 	unsure map[string]bool
 	dirs   *dirWatch // nil without file events
 }
@@ -87,7 +89,7 @@ func RefuseFrozenWithMasks(containerName string) error {
 	if !container.HasSecretMasks(containerName) {
 		return nil
 	}
-	status, _, err := container.SettledStatus(containerName)
+	status, _, err := container.ListedStatus(containerName)
 	if err != nil {
 		return fmt.Errorf("failed to check if container is frozen: %w", err)
 	}
@@ -157,101 +159,84 @@ func statx(path string) (unix.Statx_t, error) {
 	return st, err
 }
 
-// coverUnchangedSince records the files that were not replaced after since as
-// covered. Renaming a file or directory into place sets its change time, so
-// one whose own change time and that of its parents is older is still the one
-// that was masked. A newer change time alone does not prove a replacement: a
-// write into the file and a new file next to it set one too. A file or
-// directory that was created after since does prove it. A zero since means
-// that the start is not known, so nothing is.
-func (s *secretMaskSet) coverUnchangedSince(since time.Time) {
-	for _, path := range s.paths {
-		cur, err := s.lookup(path)
-		if err == nil && cur == (maskedFile{}) {
-			continue
-		}
-		changed, created := s.changedAfter(path, since)
-		if err != nil || changed {
-			s.unsure[path] = !created || since.IsZero()
-			continue
-		}
-		s.covered[path] = cur
-	}
-}
-
-// changedAfter reports whether path or a directory above it in the workspace
-// has a change time after since, and whether one was created after it.
-func (s *secretMaskSet) changedAfter(path string, since time.Time) (changed, created bool) {
-	after := func(t unix.StatxTimestamp) bool { return time.Unix(t.Sec, int64(t.Nsec)).After(since) }
-	for p := path; p != "."; p = filepath.Dir(p) {
-		st, err := statx(filepath.Join(s.workspace, p))
-		changed = changed || err != nil || after(st.Ctime)
-		created = created || err == nil && after(st.Btime)
-	}
-	return changed, created
-}
-
-// stale returns the paths whose file is not the covered one, with the file
-// there now. A path with no file has nothing to hide: it is not stale, and
-// any file that appears there later is. A path that had a file event is stale
-// whatever its file is: deleting the file dropped the mask, and the same inode
-// can be linked back.
+// stale returns the paths that may not be masked, with the file there now: a
+// path whose file is not the covered one, one that was never looked at, and
+// one that is unsure. A path that had a file event is unsure even when its
+// file is the same: deleting it dropped the mask, and the same inode can be
+// linked back. A path with no file has nothing to hide, but a file that comes
+// back there is unsure too: a renamed file keeps its mask.
 func (s *secretMaskSet) stale() map[string]maskedFile {
 	touched, lost := s.dirs.take()
 	out := map[string]maskedFile{}
 	for _, path := range s.paths {
-		old, covered := s.covered[path]
+		old, known := s.covered[path]
 		masked := path
-		if covered {
+		if known {
 			masked = old.relPath // a new symlink to the same file keeps its mask
 		}
-		if underAny(masked, touched) {
-			delete(s.covered, path)
-			delete(s.unsure, path)
-			covered = false
+		if lost || underAny(masked, touched) {
+			s.unsure[path] = true
 		}
 		cur, err := s.lookup(path)
 		switch {
 		case err != nil:
 			// Unknown, not replaced: looked up again at the next check.
 		case cur == (maskedFile{}):
-			delete(s.covered, path)
-			delete(s.unsure, path)
-		case covered && cur != old:
-			delete(s.unsure, path)
-			out[path] = cur
-		case covered && lost:
-			delete(s.covered, path)
 			s.unsure[path] = true
+		case known && cur.id != old.id:
+			delete(s.unsure, path) // another file: the mask is gone for sure
 			out[path] = cur
-		case !covered:
+		case s.unsure[path] || cur != old:
+			s.unsure[path] = true
 			out[path] = cur
 		}
 	}
 	return out
 }
 
-// splitUnsure returns the paths in masked whose file was replaced for sure,
-// and the others.
-func (s *secretMaskSet) splitUnsure(masked []string) (replaced, unsure []string) {
-	for _, path := range masked {
-		if s.unsure[path] {
-			unsure = append(unsure, path)
-		} else {
-			replaced = append(replaced, path)
+// dropHidden removes the paths from stale whose mask is still in place. It
+// looks only at the unsure ones, or at every one when all is set.
+func (s *secretMaskSet) dropHidden(ctx context.Context, stale map[string]maskedFile, all bool) error {
+	check := maps.Clone(stale)
+	if !all {
+		maps.DeleteFunc(check, func(path string, _ maskedFile) bool { return !s.unsure[path] })
+	}
+	if len(check) == 0 {
+		return nil
+	}
+	mounts, err := container.MountPoints(ctx, s.mgr.ContainerName)
+	if err != nil {
+		return err
+	}
+	drop := func(hidden func(relPath string) bool) {
+		for path, f := range check {
+			if hidden(f.relPath) {
+				s.covered[path] = f
+				delete(s.unsure, path)
+				delete(stale, path)
+			}
 		}
 	}
-	return replaced, unsure
+	drop(func(rel string) bool { return mounts[filepath.Join(s.containerWorkspace, rel)] })
+	drop(s.belowMaskedDir) // now that the masked directories are known
+	return nil
 }
 
 // maskStale masks every stale path and returns the paths it masked. It ends
 // only once no path is stale, so a file replaced during the change is masked
-// too. The caller has frozen the container. report is for a container that ran
-// until then: the update of a path that was replaced for sure then also sets
-// SecretsRehiddenAtConfigKey.
-func (s *secretMaskSet) maskStale(report bool) (masked []string, err error) {
+// too. all makes it set every stale mask without looking whether it is in
+// place, for a container that is frozen: nothing can read a file while its
+// mask is replaced. Otherwise verify makes it look for each of them, not only
+// for the unsure ones, and the update also sets SecretsRehiddenAtConfigKey.
+func (s *secretMaskSet) maskStale(ctx context.Context, all, verify bool, warn func(string)) (masked []string, err error) {
 	for attempt := 0; ; attempt++ {
 		stale := s.stale()
+		if !all && len(stale) > 0 {
+			// A failed or overtaken update can have set some of the masks.
+			if mountErr := s.dropHidden(ctx, stale, verify || attempt > 0); mountErr != nil {
+				warn(fmt.Sprintf("Warning: cannot tell which secret_paths masks are in place, setting them again: %v", mountErr))
+			}
+		}
 		if len(stale) == 0 {
 			sort.Strings(masked)
 			return slices.Compact(masked), nil
@@ -262,7 +247,10 @@ func (s *secretMaskSet) maskStale(report bool) (masked []string, err error) {
 			}
 			return nil, err
 		}
-		if err = s.mask(stale, report); err != nil {
+		if err = s.mask(stale, !all); err != nil {
+			if isStoppingErr(err) {
+				return nil, err // no update works until the container has stopped
+			}
 			time.Sleep(secretMaskRetryWait)
 			continue
 		}
@@ -274,26 +262,20 @@ func (s *secretMaskSet) maskStale(report bool) (masked []string, err error) {
 
 // mask makes Incus mount the masks of the files in stale again, in one update
 // of their devices: the devices never leave the container's config, where
-// RehideSecrets and the next start find them. See maskStale for report.
+// RehideSecrets and the next start find them. report also records the time.
 func (s *secretMaskSet) mask(stale map[string]maskedFile, report bool) error {
 	emptyFile, emptyDir, err := ensureMaskSources()
 	if err != nil {
 		return err
 	}
 	// Read now, not remembered: another process may have set the masks again.
-	current, err := s.mgr.DiskDevices()
+	current, err := s.mgr.FreshDiskDevices()
 	if err != nil {
 		return fmt.Errorf("read the devices of %s: %w", s.mgr.ContainerName, err)
 	}
+	before := maps.Clone(s.covered)
+	maps.Copy(s.covered, stale)
 	var devices []container.DiskMount
-	var config map[string]string
-	for path, f := range stale {
-		s.covered[path] = f
-		if report && !s.unsure[path] {
-			// A write of its own would hold up the next replacement, or a stop.
-			config = map[string]string{container.SecretsRehiddenAtConfigKey: time.Now().UTC().Format(time.RFC3339)}
-		}
-	}
 	for _, f := range stale {
 		// Incus cannot mount on a path inside the empty directory.
 		if s.belowMaskedDir(f.relPath) {
@@ -313,11 +295,17 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile, report bool) error {
 		}
 		devices = append(devices, d)
 	}
+	var config map[string]string
+	if report {
+		// A write of its own would hold up the next replacement, or a stop.
+		config = map[string]string{container.SecretsRehiddenAtConfigKey: time.Now().UTC().Format(time.RFC3339)}
+	}
 	if err := s.mgr.MountDisksWithConfig(devices, config); err != nil {
-		for path := range stale {
-			delete(s.covered, path)
-		}
+		s.covered = before
 		return err
+	}
+	for path := range stale {
+		delete(s.unsure, path)
 	}
 	return nil
 }
@@ -332,32 +320,33 @@ func (s *secretMaskSet) belowMaskedDir(rel string) bool {
 	return false
 }
 
-// RehideSecrets sets every secret mask of the container again. Its caller
-// resumes a container that stayed frozen because this failed before.
+// RehideSecrets sets every secret mask of the container again. The container
+// must be frozen: its caller resumes it after this.
 func RehideSecrets(containerName string) error {
 	masks, err := loadSecretMasks(containerName)
 	if err != nil {
 		return err
 	}
-	_, err = masks.maskStale(false)
+	_, err = masks.maskStale(context.Background(), true, false, nil)
 	return err
 }
 
 // SecretMaskWatcher keeps the secret_paths files of a running container
 // hidden: the kernel detaches a mask when the host replaces the file under
-// it, by a rename or by deleting and creating it. The watcher then freezes
-// the container, sets the mask again and unfreezes it.
+// it, by a rename or by deleting and creating it. The watcher then sets the
+// mask again while the container runs. A freeze would only shorten the time in
+// which the new file can be read, not prevent it, and every other command would
+// have to tell it from a real one. Only a container whose mask cannot be set
+// again is frozen, and it stays so until someone resumes it.
 type SecretMaskWatcher struct {
 	ContainerName string
-	// Since is when the container was about to start with its masks set.
-	Since time.Time
 	// OnRehidden is called after masks were set again, from any goroutine.
 	OnRehidden func(paths []string)
 	// OnFailed is called when a mask could not be set again; frozen reports
 	// whether the container is frozen.
 	OnFailed func(err error, frozen bool)
-	// OnStopForced is called when the container got a stop during a change and
-	// the watcher had to force it.
+	// OnStopForced is called when a mask could not be set again because the
+	// container was stopping, and the watcher had to force that stop.
 	OnStopForced func()
 	// Warn receives problems that do not end the watch.
 	Warn func(string)
@@ -370,7 +359,7 @@ type SecretMaskWatcher struct {
 }
 
 // Start runs the watcher until the returned stop is called. stop waits for a
-// change in progress, so it never leaves the container frozen halfway.
+// change in progress.
 func (w *SecretMaskWatcher) Start(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -436,9 +425,9 @@ func (w *SecretMaskWatcher) run(ctx context.Context) {
 		defer dirs.Close()
 	}
 	w.masks.dirs = dirs
-	// Before the lookups: a change after them must raise an event.
+	// Before the first check, which looks at every mask: a change after it must
+	// raise an event.
 	dirs.add(w.masks)
-	w.masks.coverUnchangedSince(w.Since)
 	for {
 		w.check(ctx)
 		// The check can cover a symlink's target in another directory.
@@ -463,120 +452,92 @@ func lockSecretWatch(containerName string) (*os.File, error) {
 	return flock.TryLock(filepath.Join(dir, containerName+".secrets.lock"))
 }
 
-// check masks the replaced files, if any, with the container frozen.
+// check masks the replaced files, if any.
 func (w *SecretMaskWatcher) check(ctx context.Context) {
 	if len(w.masks.stale()) == 0 {
 		return
 	}
+	resumed := false
 	if w.gaveUp {
 		if !w.running(ctx) {
 			return
 		}
-		w.gaveUp = false
+		// Whoever resumed it may have set the masks (coi unfreeze does).
+		w.gaveUp, resumed = false, true
 	}
-	// A stop of the watcher must not interrupt the change: it would leave
-	// the container frozen.
+	// A stop of the watcher must not interrupt the change.
 	ctx = context.WithoutCancel(ctx)
-	defer container.LockFreeze(ctx, w.ContainerName)()
-
-	alreadyFrozen, freezeErr := container.Freeze(ctx, w.ContainerName)
-	if freezeErr != nil && w.stopped(ctx) {
-		return
-	}
-	// Not frozen, the masks are still set again: that ends the exposure.
-	masked, err := w.masks.maskStale(true)
-	switch {
-	case freezeErr != nil:
-	case err == nil && !alreadyFrozen:
-		err = w.unfreeze(ctx)
-	case err != nil && w.stopPending(ctx):
-		err = ErrStopPending
-	}
-	if errors.Is(err, ErrStopPending) {
-		if err = w.finishStop(ctx); err == nil {
-			return
-		}
-	}
+	masked, err := w.masks.maskStale(ctx, false, resumed, w.Warn)
 	if err != nil {
-		w.giveUp(ctx, err, freezeErr == nil)
+		w.giveUp(ctx, err)
 		return
 	}
-	replaced, unsure := w.masks.splitUnsure(masked)
-	if len(unsure) > 0 {
-		w.Warn(fmt.Sprintf("Set the secret_paths masks again to be safe, the files or directories may have changed since the container started: %s", strings.Join(unsure, ", ")))
-	}
-	if len(replaced) == 0 {
+	if len(masked) == 0 {
 		return
 	}
-	// In the background and without the freeze lock: the next replacement must
-	// not wait for it.
+	// In the background: the next replacement must not wait for it.
 	w.reports.Go(func() {
-		policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(replaced, policyaudit.ActionApplied, "the host replaced the file; it is hidden again and may have been readable for a moment"))
-		w.OnRehidden(replaced)
+		policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(masked, policyaudit.ActionApplied, "the host replaced the file; it is hidden again and may have been readable for a moment"))
+		w.OnRehidden(masked)
 	})
 }
 
-// unfreeze resumes the container after a change. A container that is not
-// frozen any more needs nothing. It fails with ErrStopPending when the
-// container got a stop meanwhile.
-func (w *SecretMaskWatcher) unfreeze(ctx context.Context) error {
-	err := container.Unfreeze(w.ContainerName)
-	if err == nil {
-		return nil
-	}
-	status, listed, statusErr := container.ListedStatusContext(ctx, w.ContainerName)
-	switch {
-	case statusErr != nil || listed && container.StatusIsFrozen(status):
-		return fmt.Errorf("unfreeze: %w", err)
-	case w.stopPending(ctx):
-		return ErrStopPending
-	}
-	// Someone resumed the container, and stopPending may have frozen it.
-	if err := container.Unfreeze(w.ContainerName); err != nil && w.stopPending(ctx) {
-		return ErrStopPending
-	}
-	return nil
-}
-
-// stopPending reports whether the container is frozen and has a stop pending:
-// Incus lists it as running then, and refuses to resume it. The question
-// freezes a container that does run, which is then listed as frozen.
-func (w *SecretMaskWatcher) stopPending(ctx context.Context) bool {
-	if !w.running(ctx) {
-		return false
-	}
-	_, err := container.Freeze(ctx, w.ContainerName)
-	return err == nil && w.running(ctx)
-}
-
-// finishStop forces the stop that a frozen container got: its processes
-// cannot run, so it would never end.
-func (w *SecretMaskWatcher) finishStop(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, forceStopWait)
-	defer cancel()
-	if _, err := container.IncusOutputContext(ctx, "stop", w.ContainerName, "--force"); err != nil && !w.stopped(ctx) {
-		return fmt.Errorf("%w, and forcing the stop failed: %v", ErrStopPending, err)
-	}
-	policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(w.masks.paths, policyaudit.ActionApplied, "a mask was being set again when the container got a stop; the stop was forced"))
-	w.OnStopForced()
-	return nil
-}
-
-// giveUp leaves the container frozen and reports cause.
-func (w *SecretMaskWatcher) giveUp(ctx context.Context, cause error, frozen bool) {
+// giveUp freezes the container after cause kept a mask from being set again,
+// and reports it. A container that is stopping is stopped instead: Incus
+// changes no device then, and a freeze would make the stop hang.
+func (w *SecretMaskWatcher) giveUp(ctx context.Context, cause error) {
 	if w.stopped(ctx) {
 		return
 	}
-	w.gaveUp = true
-	if !frozen {
+	frozen := false
+	if !isStoppingErr(cause) {
 		_, err := container.Freeze(ctx, w.ContainerName)
 		frozen = err == nil
 	}
-	if err := container.SetStateReason(ctx, w.ContainerName, container.StateReasonSecretPaths); err != nil {
-		w.Warn(fmt.Sprintf("Warning: failed to record why %s is frozen: %v", w.ContainerName, err))
+	// Incus lists a container that got a stop before the freeze as running.
+	if isStoppingErr(cause) || frozen && w.running(ctx) {
+		err := w.finishStop(ctx)
+		if err == nil {
+			return
+		}
+		cause = fmt.Errorf("%w; the container is stopping, and forcing the stop failed: %v", cause, err)
+		frozen = false
+	}
+	if !frozen && w.stopped(ctx) {
+		return
+	}
+	w.gaveUp = true
+	if frozen {
+		if err := container.SetStateReason(ctx, w.ContainerName, container.StateReasonSecretPaths); err != nil {
+			w.Warn(fmt.Sprintf("Warning: failed to record why %s is frozen: %v", w.ContainerName, err))
+		}
 	}
 	policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(w.masks.paths, policyaudit.ActionRefused, fmt.Sprintf("a mask could not be set again: %v", cause)))
 	w.OnFailed(cause, frozen)
+}
+
+// isStoppingErr reports whether Incus refused a change because the container
+// is being stopped.
+func isStoppingErr(err error) bool {
+	return strings.Contains(err.Error(), `busy running a "stop" operation`)
+}
+
+// finishStop waits for a stop in progress and forces it after stopGrace: the
+// new file can be read until the container has stopped.
+func (w *SecretMaskWatcher) finishStop(ctx context.Context) error {
+	for deadline := time.Now().Add(stopGrace); time.Now().Before(deadline); time.Sleep(secretMaskRetryWait) {
+		if w.stopped(ctx) {
+			return nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, forceStopWait)
+	defer cancel()
+	if _, err := container.IncusOutputContext(ctx, "stop", w.ContainerName, "--force"); err != nil && !w.stopped(ctx) {
+		return err
+	}
+	policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(w.masks.paths, policyaudit.ActionApplied, "a mask could not be set again while the container was stopping; the stop was forced"))
+	w.OnStopForced()
+	return nil
 }
 
 // running reports whether the container is known to be listed as running.

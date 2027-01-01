@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,14 +18,13 @@ import (
 )
 
 // watchFixture is a workspace whose masked paths a watcher covers, with a
-// fake incus that keeps the container's frozen state in a file.
+// fake incus that keeps the container's frozen state and its mounts in files.
 type watchFixture struct {
 	t        *testing.T
 	name     string
 	ws       string
-	dir      string // of the fake incus: frozen, status, patch-fails, on-patch
+	dir      string // of the fake incus: its state and control files
 	logPath  string
-	since    time.Time
 	err      error // of the last failure
 	rehidden chan []string
 	failed   chan bool
@@ -38,6 +38,7 @@ func newWatchFixture(t *testing.T, name string, files ...string) *watchFixture {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	ws := t.TempDir()
+	mounts := ""
 	yaml := "config: {}\ndevices:\n  workspace:\n    path: /workspace\n    source: " + ws + "\n    type: disk\n"
 	for _, f := range files {
 		p := filepath.Join(ws, f)
@@ -53,25 +54,34 @@ func newWatchFixture(t *testing.T, name string, files ...string) *watchFixture {
 		}
 		f = strings.TrimSuffix(f, "/")
 		yaml += "  " + maskDeviceName(f) + ":\n    path: /workspace/" + f + "\n    source: /masks/x\n    readonly: \"true\"\n    shift: \"true\"\n    type: disk\n"
+		mounts += mountLine("/workspace/" + f)
 	}
 	logPath := fakeLimitsIncusCases(t, name, yaml, "", `  *" pause `+name+`"*|"pause `+name+`") [ -f $d/pause-fails ] && { echo "Error: refused" >&2; exit 1; }
     [ -f $d/frozen ] && { echo "Error: The container is already frozen" >&2; exit 1; }; touch $d/frozen ;;
-  *"stop `+name+` --force"*) [ -f $d/stop-fails ] && { echo "Error: refused" >&2; exit 1; }; rm -f $d/frozen $d/stopping; echo Stopped > $d/status ;;
+  *"stop `+name+` --force"*) [ -f $d/stop-fails ] && { echo "Error: refused" >&2; exit 1; }; touch $d/forced; rm -f $d/frozen $d/stopping; echo Stopped > $d/status ;;
   *'"action":"unfreeze"'*) [ -f $d/frozen ] && [ ! -f $d/stopping ] || { echo "Error: The container is already running" >&2; exit 1; }; rm $d/frozen ;;
-  *"-X PATCH"*) [ -f $d/on-patch ] && sh $d/on-patch; [ -f $d/patch-fails ] && { echo "Error: no space" >&2; exit 1; } ;;
-  *"--columns=ns"*) s=Running; [ -f $d/frozen ] && s=Frozen; [ -f $d/stopping ] && s=Running; [ -f $d/status ] && s=$(cat $d/status); [ -f $d/status-once ] && s=$(cat $d/status-once) && rm $d/status-once; echo "`+name+`,$s" ;;
+  *"-X PATCH"*) [ -f $d/stopping ] && { echo 'Error: Failed to create instance update operation: Instance is busy running a "stop" operation' >&2; exit 1; }
+    [ -f $d/patch-fails ] && { echo "Error: no space" >&2; exit 1; }
+    echo "$*" | grep -o '"path":"[^"]*"' | sed 's/"path":"\(.*\)"/1 2 0:3 \/ \1 ro - t s o/' >> $d/mounts
+    [ -f $d/after-patch ] && sh $d/after-patch ;;
+  *"file pull `+name+`/proc/1/mountinfo -"*) [ -f $d/mounts-fail ] && { echo "Error: refused" >&2; exit 1; }; cat $d/mounts ;;
+  *"--columns=ns"*) s=Running; [ -f $d/frozen ] && s=Frozen; [ -f $d/stopping ] && s=Running; [ -f $d/status ] && s=$(cat $d/status); echo "`+name+`,$s" ;;
 `)
-	prevWait := secretMaskRetryWait
-	secretMaskRetryWait = time.Millisecond
-	t.Cleanup(func() { secretMaskRetryWait = prevWait })
-	since := time.Now()
-	time.Sleep(20 * time.Millisecond) // the kernel's file clock is coarse
-	return &watchFixture{
+	prevWait, prevGrace := secretMaskRetryWait, stopGrace
+	secretMaskRetryWait, stopGrace = time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { secretMaskRetryWait, stopGrace = prevWait, prevGrace })
+	f := &watchFixture{
 		t: t, name: name, ws: ws, dir: filepath.Dir(logPath), logPath: logPath,
-		since: since, rehidden: make(chan []string, 20), failed: make(chan bool, 20), forced: make(chan bool, 20),
+		rehidden: make(chan []string, 20), failed: make(chan bool, 20), forced: make(chan bool, 20),
 		warned: make(chan string, 20),
 	}
+	f.touch("mounts", mounts)
+	t.Setenv("d", f.dir) // for after-patch
+	return f
 }
+
+// mountLine is the mountinfo line of a mount on path.
+func mountLine(path string) string { return "1 2 0:3 / " + path + " ro - t s o\n" }
 
 // usePoll makes the watcher check only by polling, every interval.
 func usePoll(t *testing.T, interval time.Duration) {
@@ -85,16 +95,16 @@ func usePoll(t *testing.T, interval time.Duration) {
 // watcher returns a watcher on the fixture's channels.
 func (f *watchFixture) watcher() *SecretMaskWatcher {
 	return &SecretMaskWatcher{
-		ContainerName: f.name, Since: f.since,
-		OnRehidden:   func(paths []string) { f.rehidden <- paths },
-		OnFailed:     func(err error, frozen bool) { f.err = err; f.failed <- frozen },
-		OnStopForced: func() { f.forced <- true },
-		Warn:         func(m string) { f.warned <- m },
+		ContainerName: f.name,
+		OnRehidden:    func(paths []string) { f.rehidden <- paths },
+		OnFailed:      func(err error, frozen bool) { f.err = err; f.failed <- frozen },
+		OnStopForced:  func() { f.forced <- true },
+		Warn:          func(m string) { f.warned <- m },
 	}
 }
 
-// loaded returns a watcher whose masks cover the files as they are now, for
-// calling check directly.
+// loaded returns a watcher that had its first check, for calling check
+// directly.
 func (f *watchFixture) loaded() *SecretMaskWatcher {
 	f.t.Helper()
 	w := f.watcher()
@@ -102,13 +112,24 @@ func (f *watchFixture) loaded() *SecretMaskWatcher {
 	if w.masks, err = loadSecretMasks(f.name); err != nil {
 		f.t.Fatal(err)
 	}
-	w.masks.coverUnchangedSince(f.since)
+	w.check(f.t.Context())
 	return w
+}
+
+// unmount drops the mount on path, as the kernel does when its file goes.
+func (f *watchFixture) unmount(path string) {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.dir, "mounts"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.touch("mounts", strings.ReplaceAll(string(b), mountLine("/workspace/"+path), ""))
 }
 
 // replace renames a new file onto path in the workspace.
 func (f *watchFixture) replace(path string) {
 	f.t.Helper()
+	f.unmount(path)
 	tmp := filepath.Join(f.t.TempDir(), "new")
 	if err := os.WriteFile(tmp, []byte("second"), 0o600); err != nil {
 		f.t.Fatal(err)
@@ -143,12 +164,12 @@ func (f *watchFixture) calls() string {
 }
 
 // changes returns the calls that freeze, change a device or unfreeze, as
-// "pause", "remove", "patch" and "unfreeze".
+// "pause", "remove", "patch", "start" and "unfreeze".
 func (f *watchFixture) changes() []string {
 	f.t.Helper()
 	var out []string
 	for _, c := range strings.Split(f.calls(), "\n") {
-		for _, k := range [][2]string{{"pause " + f.name, "pause"}, {"device remove", "remove"}, {"-X PATCH", "patch"}, {`"unfreeze"`, "unfreeze"}} {
+		for _, k := range [][2]string{{"pause " + f.name, "pause"}, {"device remove", "remove"}, {"-X PATCH", "patch"}, {" start " + f.name, "start"}, {`"unfreeze"`, "unfreeze"}} {
 			if strings.Contains(c, k[0]) {
 				out = append(out, k[1])
 			}
@@ -196,7 +217,7 @@ func (f *watchFixture) start() (stop func()) {
 	}
 }
 
-func TestSecretMaskWatcher_MasksAReplacedFileWhileFrozen(t *testing.T) {
+func TestSecretMaskWatcher_MasksAReplacedFileLive(t *testing.T) {
 	secretWatchPollPrev := secretWatchPoll
 	secretWatchPoll = time.Hour // only the file event can wake it
 	t.Cleanup(func() { secretWatchPoll = secretWatchPollPrev })
@@ -207,7 +228,7 @@ func TestSecretMaskWatcher_MasksAReplacedFileWhileFrozen(t *testing.T) {
 	if got := receive(t, f.rehidden, "report"); len(got) != 1 || got[0] != "conf/.env" {
 		t.Errorf("reported %q, want conf/.env", got)
 	}
-	f.wantChanges("pause patch unfreeze")
+	f.wantChanges("patch")
 	calls := f.calls()
 	for _, want := range []string{
 		`"` + maskDeviceName("conf/.env") + `":{`, `"path":"/workspace/conf/.env"`, `"readonly":"true"`, `"shift":"true"`, `/masks/empty-file"`,
@@ -235,41 +256,37 @@ func TestSecretMaskWatcher_PollsWithoutFileEvents(t *testing.T) {
 }
 
 // A file replaced between the container start and the watch is masked at
-// once; one that was not replaced is left alone.
-func TestSecretMaskWatcher_ChecksChangesBeforeItStarted(t *testing.T) {
-	t.Run("file", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-early-file", ".env", "other.pem")
-		f.since = time.Now()
-		time.Sleep(20 * time.Millisecond) // the kernel's coarse file clock
-		f.replace(".env")
-		f.start()
-		if got := receive(t, f.rehidden, "report"); len(got) != 1 || got[0] != ".env" {
-			t.Errorf("reported %q, want only .env", got)
-		}
-	})
-	t.Run("parent directory", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-early-dir", "conf/.env", "new/.env")
-		f.since = time.Now()
-		time.Sleep(20 * time.Millisecond) // the kernel's coarse file clock
-		if err := os.Rename(filepath.Join(f.ws, "conf"), filepath.Join(f.ws, "old")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(filepath.Join(f.ws, "new"), filepath.Join(f.ws, "conf")); err != nil {
-			t.Fatal(err)
-		}
-		f.loaded().check(t.Context())
-		f.wantChanges("pause patch unfreeze")
-		// The renamed directory is older than the start, so nothing tells it
-		// from one that got a new entry.
-		if got := receive(t, f.warned, "log line"); !strings.HasSuffix(got, ": conf/.env") {
-			t.Errorf("log line = %q, want conf/.env", got)
-		}
-	})
-	t.Run("unchanged", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-early-none", "conf/.env")
-		f.loaded().check(t.Context())
-		f.wantChanges("")
-	})
+// once. A mask that is in place is left alone, whatever else happened to the
+// file: to set it again, Incus would first remove it.
+func TestSecretMaskWatcher_FirstCheckLooksAtTheMounts(t *testing.T) {
+	f := newWatchFixture(t, "watch-early-file", ".env", "other.pem")
+	f.replace(".env")
+	if err := os.WriteFile(filepath.Join(f.ws, "other.pem"), []byte("written in place"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	if got := receive(t, f.rehidden, "report"); !slices.Equal(got, []string{".env"}) {
+		t.Errorf("reported %q, want only .env", got)
+	}
+	if calls := f.calls(); strings.Contains(calls, `"`+maskDeviceName("other.pem")+`":{`) {
+		t.Errorf("the mask in place was set again:\n%s", calls)
+	}
+
+	f = newWatchFixture(t, "watch-early-none", "conf/.env")
+	f.loaded()
+	f.wantChanges("")
+}
+
+// Without the mounts nothing says which masks are in place. All of them are
+// set again then: the container must not stay exposed, nor freeze for that.
+func TestSecretMaskWatcher_UnreadableMounts(t *testing.T) {
+	f := newWatchFixture(t, "watch-no-mounts", ".env")
+	f.touch("mounts-fail", "")
+	f.loaded()
+	f.wantChanges("patch")
+	if m := receive(t, f.warned, "warning"); !strings.Contains(m, "cannot tell which") {
+		t.Errorf("warning = %q", m)
+	}
 }
 
 func TestSecretMaskWatcher_InPlaceWriteKeepsTheMask(t *testing.T) {
@@ -283,40 +300,52 @@ func TestSecretMaskWatcher_InPlaceWriteKeepsTheMask(t *testing.T) {
 }
 
 // A deleted file has nothing to hide, and masking the path would make Incus
-// create the file on the host. A new file there is masked.
+// create the file on the host. A new file there is masked. The same file keeps
+// its mask when it is renamed away and back.
 func TestSecretMaskWatcher_DeletedThenCreated(t *testing.T) {
 	f := newWatchFixture(t, "watch-recreate", ".env")
 	w := f.loaded()
-	if err := os.Remove(filepath.Join(f.ws, ".env")); err != nil {
+	env, away := filepath.Join(f.ws, ".env"), filepath.Join(f.ws, "away")
+	if err := os.Rename(env, away); err != nil {
+		t.Fatal(err)
+	}
+	w.check(t.Context())
+	if err := os.Rename(away, env); err != nil {
+		t.Fatal(err)
+	}
+	w.check(t.Context())
+	f.wantChanges("")
+
+	if err := os.Remove(env); err != nil {
 		t.Fatal(err)
 	}
 	w.check(t.Context())
 	f.wantChanges("")
 	f.replace(".env")
 	w.check(t.Context())
-	f.wantChanges("pause patch unfreeze")
+	f.wantChanges("patch")
 }
 
-func TestSecretMaskWatcher_SeveralFilesInOneFreeze(t *testing.T) {
+func TestSecretMaskWatcher_SeveralFilesInOneUpdate(t *testing.T) {
 	f := newWatchFixture(t, "watch-several", ".env", "a.pem", "b.pem")
 	w := f.loaded()
 	f.replace(".env")
 	f.replace("b.pem")
 	w.check(t.Context())
-	f.wantChanges("pause patch unfreeze")
+	f.wantChanges("patch")
 	if got := strings.Join(receive(t, f.rehidden, "report"), " "); got != ".env b.pem" {
 		t.Errorf("reported %q, want .env b.pem", got)
 	}
 }
 
-// Whoever froze the container also resumes it.
+// A container that someone froze gets its masks too, and stays frozen.
 func TestSecretMaskWatcher_KeepsAForeignFreeze(t *testing.T) {
 	f := newWatchFixture(t, "watch-foreign", ".env")
 	w := f.loaded()
 	f.touch("frozen", "")
 	f.replace(".env")
 	w.check(t.Context())
-	f.wantChanges("pause patch")
+	f.wantChanges("patch")
 	receive(t, f.rehidden, "report")
 	if !f.frozen() {
 		t.Error("the watcher resumed a container it did not freeze")
@@ -324,99 +353,101 @@ func TestSecretMaskWatcher_KeepsAForeignFreeze(t *testing.T) {
 }
 
 func TestSecretMaskWatcher_ReplacedAgainDuringTheChange(t *testing.T) {
+	// The kernel drops the mask that was just set.
+	again := "echo next > $d/n; mv $d/n %s/.env; : > $d/mounts"
 	t.Run("once", func(t *testing.T) {
 		f := newWatchFixture(t, "watch-again", ".env")
 		w := f.loaded()
 		f.replace(".env")
-		f.touch("on-patch", "[ -f $d/again ] || { touch $d/again; echo third > $d/n; mv $d/n "+f.ws+"/.env; }")
-		t.Setenv("d", f.dir)
+		f.touch("after-patch", "[ -f $d/again ] || { touch $d/again; "+fmt.Sprintf(again, f.ws)+"; }")
 		w.check(t.Context())
-		f.wantChanges("pause patch patch unfreeze")
+		f.wantChanges("patch patch")
+	})
+	t.Run("before the mask was mounted", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-again-before", ".env")
+		w := f.loaded()
+		f.replace(".env")
+		f.touch("after-patch", "echo next > $d/n; mv $d/n "+f.ws+"/.env")
+		w.check(t.Context())
+		f.wantChanges("patch") // the mask is on the new file already
 	})
 	t.Run("without end", func(t *testing.T) {
 		f := newWatchFixture(t, "watch-endless", ".env")
 		w := f.loaded()
 		f.replace(".env")
-		f.touch("on-patch", "echo next > $d/n; mv $d/n "+f.ws+"/.env")
-		t.Setenv("d", f.dir)
+		f.touch("after-patch", fmt.Sprintf(again, f.ws))
 		w.check(t.Context())
 		if !receive(t, f.failed, "failure") || !f.frozen() {
 			t.Error("the container is not left frozen")
 		}
-		f.wantChanges("pause" + strings.Repeat(" patch", secretMaskAttempts))
+		f.wantChanges(strings.Repeat("patch ", secretMaskAttempts) + "pause")
 	})
 }
 
-// A mask that cannot be set again leaves the container frozen, reported once,
-// until someone resumes it.
-func TestSecretMaskWatcher_FailureLeavesTheContainerFrozen(t *testing.T) {
-	f := newWatchFixture(t, "watch-fail", ".env")
-	w := f.loaded()
-	f.touch("patch-fails", "")
-	f.replace(".env")
-	w.check(t.Context())
-	if !receive(t, f.failed, "failure") || !f.frozen() {
-		t.Error("the container is not left frozen")
-	}
-	calls := f.calls()
-	if strings.Contains(calls, `"unfreeze"`) || !strings.Contains(calls, container.StateReasonConfigKey+"=secret_paths ") {
-		t.Errorf("want no unfreeze and the secret_paths reason:\n%s", calls)
-	}
+// A mask that cannot be set again freezes the container, reported once, until
+// someone resumes it.
+func TestSecretMaskWatcher_FailureFreezesTheContainer(t *testing.T) {
+	for _, maskSet := range []bool{true, false} {
+		t.Run(fmt.Sprintf("mask set before the resume=%v", maskSet), func(t *testing.T) {
+			f := newWatchFixture(t, fmt.Sprintf("watch-fail-%v", maskSet), ".env")
+			w := f.loaded()
+			f.touch("patch-fails", "")
+			f.replace(".env")
+			w.check(t.Context())
+			if !receive(t, f.failed, "failure") || !f.frozen() {
+				t.Error("the container is not left frozen")
+			}
+			f.wantChanges(strings.Repeat("patch ", secretMaskAttempts) + "pause")
+			if calls := f.calls(); !strings.Contains(calls, container.StateReasonConfigKey+"=secret_paths ") {
+				t.Errorf("want the secret_paths reason:\n%s", calls)
+			}
 
-	before := len(f.changes())
-	w.check(t.Context())
-	if got := f.changes()[before:]; len(got) != 0 || len(f.failed) != 0 {
-		t.Errorf("a frozen container got %q and %d reports, want nothing", got, len(f.failed))
-	}
+			before := len(f.changes())
+			w.check(t.Context())
+			if got := f.changes()[before:]; len(got) != 0 || len(f.failed) != 0 {
+				t.Errorf("a frozen container got %q and %d reports, want nothing", got, len(f.failed))
+			}
 
-	for _, name := range []string{"frozen", "patch-fails"} {
-		if err := os.Remove(filepath.Join(f.dir, name)); err != nil {
-			t.Fatal(err)
-		}
+			if err := os.Remove(filepath.Join(f.dir, "patch-fails")); err != nil {
+				t.Fatal(err)
+			}
+			if maskSet { // coi unfreeze
+				if err := RehideSecrets(f.name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Remove(filepath.Join(f.dir, "frozen")); err != nil {
+				t.Fatal(err)
+			}
+			before = len(f.changes())
+			w.check(t.Context())
+			if got := f.changes()[before:]; maskSet != (len(got) == 0) {
+				t.Errorf("the resumed container got %q", got)
+			}
+			if !maskSet {
+				receive(t, f.rehidden, "report after the container was resumed")
+			}
+		})
 	}
-	w.check(t.Context())
-	receive(t, f.rehidden, "report after the container was resumed")
 }
 
 func TestSecretMaskWatcher_FreezeFails(t *testing.T) {
-	t.Run("the mask is still set", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-nofreeze", ".env")
-		w := f.loaded()
-		f.touch("pause-fails", "")
-		f.replace(".env")
-		w.check(t.Context())
-		f.wantChanges("pause patch")
-		receive(t, f.rehidden, "report")
-	})
-	t.Run("nor can the mask be set", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-nofreeze-fail", ".env")
-		w := f.loaded()
-		f.touch("pause-fails", "")
-		f.touch("patch-fails", "")
-		f.replace(".env")
-		w.check(t.Context())
-		if receive(t, f.failed, "failure") {
-			t.Error("reported as frozen")
-		}
-	})
-	t.Run("only the second freeze works", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-freeze-late", ".env")
-		w := f.loaded()
-		f.touch("pause-fails", "")
-		f.touch("patch-fails", "")
-		f.touch("on-patch", "rm -f $d/pause-fails")
-		t.Setenv("d", f.dir)
-		f.replace(".env")
-		w.check(t.Context())
-		if !receive(t, f.failed, "failure") || !f.frozen() {
-			t.Error("the container is not left frozen")
-		}
-	})
+	f := newWatchFixture(t, "watch-nofreeze", ".env")
+	w := f.loaded()
+	f.touch("pause-fails", "")
+	f.touch("patch-fails", "")
+	f.replace(".env")
+	w.check(t.Context())
+	if receive(t, f.failed, "failure") {
+		t.Error("reported as frozen")
+	}
+	if strings.Contains(f.calls(), "=secret_paths") {
+		t.Error("a freeze reason on a container that runs")
+	}
 }
 
-// The time of the change goes into the update of the mask, only when the host
-// replaced a file for sure. The watch makes no other config change, which
-// would hold up the next replacement.
+// The time of the change goes into the update of the mask. The watch makes no
+// other config change, which would hold up the next replacement.
 func TestSecretMaskWatcher_RecordsInTheMaskUpdate(t *testing.T) {
 	recorded := func(f *watchFixture) (out []bool) {
 		f.t.Helper()
@@ -451,19 +482,6 @@ func TestSecretMaskWatcher_RecordsInTheMaskUpdate(t *testing.T) {
 			t.Errorf("recorded = %v, want both", got)
 		}
 	})
-	t.Run("one of two files may not be replaced", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-record-mixed", "a/.env", "b/.env")
-		w := f.loaded()
-		w.masks.covered = map[string]maskedFile{}
-		w.masks.unsure = map[string]bool{"a/.env": true}
-		w.check(t.Context())
-		if got := receive(t, f.rehidden, "report"); !slices.Equal(got, []string{"b/.env"}) {
-			t.Errorf("reported %q, want only b/.env", got)
-		}
-		if got := recorded(f); !slices.Equal(got, []bool{true}) {
-			t.Errorf("recorded = %v, want one update that records it", got)
-		}
-	})
 	t.Run("coi unfreeze", func(t *testing.T) {
 		f := newWatchFixture(t, "watch-record-unfreeze", ".env")
 		if err := RehideSecrets(f.name); err != nil {
@@ -475,63 +493,21 @@ func TestSecretMaskWatcher_RecordsInTheMaskUpdate(t *testing.T) {
 	})
 }
 
-// Someone who holds the freeze lock is changing the frozen state: the watcher
-// waits for them.
-func TestSecretMaskWatcher_WaitsForTheFreezeLock(t *testing.T) {
-	f := newWatchFixture(t, "watch-lock", ".env")
-	w := f.loaded()
-	f.replace(".env")
-	release := container.LockFreeze(t.Context(), f.name)
-	done := make(chan struct{})
-	go func() { defer close(done); w.check(t.Context()) }()
-	select {
-	case <-done:
-		t.Error("the check did not wait for the lock")
-	case <-time.After(100 * time.Millisecond):
-	}
-	f.wantChanges("")
-	release()
-	<-done
-	f.wantChanges("pause patch unfreeze")
-}
-
-// A container that stopped meanwhile exposes nothing: no report, no resume.
+// A container that stopped meanwhile exposes nothing: no report, no freeze.
 func TestSecretMaskWatcher_ContainerStopped(t *testing.T) {
-	for _, control := range []string{"pause-fails", "patch-fails"} {
-		t.Run(control, func(t *testing.T) {
-			f := newWatchFixture(t, "watch-stopped-"+control, ".env")
-			w := f.loaded()
-			f.touch(control, "")
-			f.touch("status", "Stopped")
-			f.replace(".env")
-			w.check(t.Context())
-			w.reports.Wait()
-			if len(f.failed)+len(f.rehidden) != 0 {
-				t.Error("a stopped container was reported")
-			}
-			if strings.Contains(strings.Join(f.changes(), " "), "unfreeze") {
-				t.Error("a stopped container was resumed")
-			}
-		})
-	}
-}
-
-// Resuming fails when the container was stopped or resumed by someone else
-// after the change: nothing is wrong then.
-func TestSecretMaskWatcher_ResumedMeanwhile(t *testing.T) {
-	f := newWatchFixture(t, "watch-resumed", ".env")
+	f := newWatchFixture(t, "watch-stopped", ".env")
 	w := f.loaded()
+	f.touch("patch-fails", "")
+	f.touch("status", "Stopped")
 	f.replace(".env")
-	f.touch("on-patch", "rm -f $d/frozen")
-	t.Setenv("d", f.dir)
 	w.check(t.Context())
-	receive(t, f.rehidden, "report")
-	if len(f.failed)+len(f.forced) != 0 || f.frozen() {
-		t.Errorf("%d failures, %d forced stops, frozen = %v", len(f.failed), len(f.forced), f.frozen())
+	w.reports.Wait()
+	if len(f.failed)+len(f.rehidden) != 0 || strings.Contains(strings.Join(f.changes(), " "), "pause") {
+		t.Errorf("%d failures, %d reports, changes %q, want none for a stopped container", len(f.failed), len(f.rehidden), f.changes())
 	}
 }
 
-// Ending the watch during a change does not leave the container frozen.
+// Ending the watch does not interrupt a change.
 func TestSecretMaskWatcher_StopFinishesTheChange(t *testing.T) {
 	f := newWatchFixture(t, "watch-stop", ".env")
 	w := f.loaded()
@@ -539,7 +515,7 @@ func TestSecretMaskWatcher_StopFinishesTheChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	w.check(ctx)
-	f.wantChanges("pause patch unfreeze")
+	f.wantChanges("patch")
 }
 
 // The report of the last change is not lost when the watcher stops.
@@ -579,7 +555,7 @@ func TestSecretMaskWatcher_FileTypeChanges(t *testing.T) {
 		before := len(f.changes())
 		f.replace(".env.prod")
 		w.check(t.Context())
-		if got := strings.Join(f.changes()[before:], " "); got != "pause patch unfreeze" {
+		if got := strings.Join(f.changes()[before:], " "); got != "patch" {
 			t.Errorf("replacing the target made %q", got)
 		}
 	})
@@ -637,8 +613,8 @@ func TestSecretMaskWatcher_OnePerContainer(t *testing.T) {
 	stopFirst()
 	f.replace(".env")
 	receive(t, f.rehidden, "report of the second watcher")
-	if n := strings.Count(strings.Join(f.changes(), " "), "pause"); n != 2 {
-		t.Errorf("%d freezes for 2 replacements", n)
+	if n := strings.Count(strings.Join(f.changes(), " "), "patch"); n != 2 {
+		t.Errorf("%d updates for 2 replacements", n)
 	}
 	for len(f.warned) > 0 {
 		if m := <-f.warned; strings.Contains(m, "without its lock") {
@@ -651,10 +627,9 @@ func TestSecretMaskWatcher_OnePerContainer(t *testing.T) {
 // process (coi unfreeze) set the mask in between.
 func TestSecretMaskWatcher_EveryMaskChangesTheDevice(t *testing.T) {
 	f := newWatchFixture(t, "watch-source", ".env")
-	f.touch("on-patch", `src=$(grep -- "-X PATCH" $d/calls | tail -1 | sed 's/.*"source":"\([^"]*\)".*/\1/')
+	f.touch("after-patch", `src=$(grep -- "-X PATCH" $d/calls | tail -1 | sed 's/.*"source":"\([^"]*\)".*/\1/')
 sed -i "s|source: .*/masks/.*|source: $src|" $d/config.yaml
 `)
-	t.Setenv("d", f.dir)
 	w := f.loaded()
 	last := "/masks/x"
 	for i := range 4 {
@@ -838,36 +813,47 @@ func TestDirWatch_Record(t *testing.T) {
 	}
 }
 
-// A path that was deleted and linked back is the same file, but its mask is
-// gone.
+// A file that was deleted and linked back is the same, but its mask is gone.
+// One whose directory was renamed away and back keeps its mask.
 func TestSecretMaskWatcher_SameInodeAgain(t *testing.T) {
-	for _, tt := range []struct{ name, masked, moved string }{
-		{"file", ".env", ".env"},
-		{"directory above", "conf/db/.env", "conf"},
+	for _, tt := range []struct {
+		name, moved string
+		link        bool
+		want        string
+	}{
+		{"file", "conf/.env", true, "patch"},
+		{"directory above", "conf", false, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			f := newWatchFixture(t, "watch-relink", tt.masked, "other.pem")
-			usePoll(t, 10*time.Millisecond) // for the interval only
-			newDirWatch = startDirWatch
-			f.start()
-			time.Sleep(100 * time.Millisecond) // the first check is over
-			f.wantChanges("")
-			keep := filepath.Join(f.ws, "keep")
-			if tt.masked == tt.moved {
-				if err := os.Link(filepath.Join(f.ws, tt.masked), keep); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Remove(filepath.Join(f.ws, tt.masked)); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.Rename(filepath.Join(f.ws, tt.moved), keep); err != nil {
+			f := newWatchFixture(t, "watch-relink", "conf/.env", "other.pem")
+			w := f.loaded()
+			d, err := startDirWatch()
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Rename(keep, filepath.Join(f.ws, tt.moved)); err != nil {
+			defer d.Close()
+			w.masks.dirs = d
+			d.add(w.masks)
+			moved, keep := filepath.Join(f.ws, tt.moved), filepath.Join(f.ws, "keep")
+			if tt.link {
+				f.unmount(tt.moved)
+				if err := os.Link(moved, keep); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(moved); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(moved, keep); err != nil {
 				t.Fatal(err)
 			}
-			if got := receive(t, f.rehidden, "report"); len(got) != 1 || got[0] != tt.masked {
-				t.Errorf("reported %q, want %s", got, tt.masked)
+			if err := os.Rename(keep, moved); err != nil {
+				t.Fatal(err)
+			}
+			before := strings.Count(f.calls(), "file pull")
+			w.check(t.Context())
+			f.wantChanges(tt.want)
+			if strings.Count(f.calls(), "file pull") == before {
+				t.Error("the mounts were not read, so the event was missed")
 			}
 		})
 	}
@@ -884,7 +870,7 @@ func TestSecretMaskWatcher_SameSymlinkAgain(t *testing.T) {
 	w := f.loaded()
 	w.masks.paths = []string{".env"}
 	w.masks.covered = map[string]maskedFile{}
-	w.masks.coverUnchangedSince(time.Now())
+	w.check(t.Context())
 	d, err := startDirWatch()
 	if err != nil {
 		t.Fatal(err)
@@ -902,8 +888,8 @@ func TestSecretMaskWatcher_SameSymlinkAgain(t *testing.T) {
 	f.wantChanges("")
 }
 
-// Lost events can hide such a change of any file: every mask is set again,
-// but no replacement is reported.
+// Lost events can hide such a change of any file: the mounts tell which mask
+// is gone, and only that one is set again.
 func TestSecretMaskWatcher_LostEvents(t *testing.T) {
 	f := newWatchFixture(t, "watch-lost", ".env", "other.pem")
 	w := f.loaded()
@@ -915,128 +901,79 @@ func TestSecretMaskWatcher_LostEvents(t *testing.T) {
 	w.masks.dirs = d
 	d.lost = true
 	w.check(t.Context())
-	f.wantChanges("pause patch unfreeze")
-	if m := receive(t, f.warned, "log line"); !strings.HasSuffix(m, ": .env, other.pem") {
-		t.Errorf("log line = %q", m)
-	}
+	f.wantChanges("")
+	f.unmount(".env")
+	d.lost = true
 	w.check(t.Context())
-	f.wantChanges("pause patch unfreeze")
+	f.wantChanges("patch")
+	if got := receive(t, f.rehidden, "report"); !slices.Equal(got, []string{".env"}) {
+		t.Errorf("reported %q, want only .env", got)
+	}
+}
+
+// A file replaced by another one has lost its mask for sure, so nothing holds
+// up the new mask.
+func TestSecretMaskWatcher_ReplacementReadsNoMounts(t *testing.T) {
+	f := newWatchFixture(t, "watch-fast", ".env")
+	w := f.loaded()
+	before := strings.Count(f.calls(), "file pull")
 	f.replace(".env")
 	w.check(t.Context())
-	receive(t, f.rehidden, "report of a real replacement")
+	f.wantChanges("patch")
+	if n := strings.Count(f.calls(), "file pull") - before; n != 0 {
+		t.Errorf("%d reads of the mounts, want none", n)
+	}
 }
 
-// What else sets a change time between the start and the first check: the
-// masks are set again, but nothing says that the host replaced a file.
-func TestSecretMaskWatcher_UnsureChangesAreNotReported(t *testing.T) {
-	write := func(path string) func(*testing.T, *watchFixture) {
-		return func(t *testing.T, f *watchFixture) {
-			t.Helper()
-			if err := os.WriteFile(filepath.Join(f.ws, path), []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+// Incus changes no device of a container that is stopping, and a freeze would
+// make the stop hang: the stop is left to end, and then forced.
+func TestSecretMaskWatcher_ContainerStopping(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		change func(*testing.T, *watchFixture)
+		name     string
+		controls map[string]string
+		pause    bool
 	}{
-		{"new file next to it", write("conf/new")},
-		{"write into the file", write("conf/.env")},
-		{"unknown start", func(_ *testing.T, f *watchFixture) { f.since = time.Time{} }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newWatchFixture(t, "watch-unsure", "conf/.env")
-			f.since = time.Now()
-			time.Sleep(20 * time.Millisecond) // the kernel's coarse file clock
-			tt.change(t, f)
-			w := f.loaded()
-			w.check(t.Context())
-			w.reports.Wait()
-			f.wantChanges("pause patch unfreeze")
-			if len(f.rehidden) != 0 || strings.Contains(f.calls(), "secrets_rehidden") {
-				t.Error("reported as replaced")
-			}
-			receive(t, f.warned, "log line")
-			f.replace("conf/.env")
-			w.check(t.Context())
-			receive(t, f.rehidden, "report of a real replacement")
-		})
-	}
-	t.Run("linked again before the first check", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-unsure-event", ".env")
-		write(".env")(t, f)
-		w := f.loaded()
-		d, err := startDirWatch()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer d.Close()
-		w.masks.dirs = d
-		d.add(w.masks)
-		for _, mv := range [][2]string{{".env", "keep"}, {"keep", ".env"}} {
-			if err := os.Rename(filepath.Join(f.ws, mv[0]), filepath.Join(f.ws, mv[1])); err != nil {
-				t.Fatal(err)
-			}
-		}
-		w.check(t.Context())
-		receive(t, f.rehidden, "report")
-	})
-	t.Run("replaced again during the change", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-unsure-then", ".env")
-		f.since = time.Time{}
-		f.touch("new", "x")
-		f.touch("on-patch", "[ -f $d/new ] && mv $d/new "+f.ws+"/.env")
-		t.Setenv("d", f.dir)
-		f.loaded().check(t.Context())
-		receive(t, f.rehidden, "report")
-	})
-}
-
-// Incus never resumes a container that got a stop while it was frozen.
-func TestSecretMaskWatcher_StopDuringTheChange(t *testing.T) {
-	for _, tt := range []struct {
-		name, onPatch string
-		controls      []string
-	}{
-		{"mask set", "touch $d/stopping", nil},
-		{"mask refused", "touch $d/stopping", []string{"patch-fails"}},
-		{"user froze it", "touch $d/stopping", []string{"patch-fails", "frozen"}},
+		{"before the change", map[string]string{"stopping": ""}, false},
+		// Incus then lists the frozen container as running.
+		{"just before the freeze", map[string]string{"patch-fails": "", "status": "Running"}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newWatchFixture(t, "watch-stopping", ".env")
 			w := f.loaded()
-			f.touch("on-patch", tt.onPatch)
-			t.Setenv("d", f.dir)
-			for _, c := range tt.controls {
-				f.touch(c, "")
+			for name, content := range tt.controls {
+				f.touch(name, content)
 			}
 			f.replace(".env")
 			w.check(t.Context())
 			receive(t, f.forced, "report of the forced stop")
-			if f.frozen() || len(f.failed) != 0 {
-				t.Errorf("frozen = %v, %d failures", f.frozen(), len(f.failed))
+			if f.frozen() || len(f.failed) != 0 || slices.Contains(f.changes(), "pause") != tt.pause {
+				t.Errorf("frozen = %v, %d failures, changes %q", f.frozen(), len(f.failed), f.changes())
 			}
 		})
 	}
-	t.Run("only frozen by someone else", func(t *testing.T) {
-		f := newWatchFixture(t, "watch-frozen-between", ".env")
-		f.touch("frozen", "")
-		f.touch("status-once", "Running")
-		if f.watcher().stopPending(t.Context()) {
-			t.Error("a frozen container without a stop would be stopped")
+	t.Run("ends by itself", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-stopping-ends", ".env")
+		stopGrace = 10 * time.Second
+		w := f.loaded()
+		f.touch("stopping", "")
+		f.replace(".env")
+		time.AfterFunc(300*time.Millisecond, func() {
+			_ = os.WriteFile(filepath.Join(f.dir, "status"), []byte("Stopped"), 0o600)
+		})
+		w.check(t.Context())
+		if len(f.forced)+len(f.failed) != 0 {
+			t.Errorf("%d forced stops, %d failures, want none", len(f.forced), len(f.failed))
 		}
 	})
 	t.Run("force fails", func(t *testing.T) {
 		f := newWatchFixture(t, "watch-stopping-fails", ".env")
 		w := f.loaded()
-		f.touch("on-patch", "touch $d/stopping")
+		f.touch("stopping", "")
 		f.touch("stop-fails", "")
-		t.Setenv("d", f.dir)
 		f.replace(".env")
 		w.check(t.Context())
-		if receive(t, f.failed, "failure"); !errors.Is(f.err, ErrStopPending) {
-			t.Errorf("err = %v, want ErrStopPending", f.err)
+		if receive(t, f.failed, "failure") || !strings.Contains(f.err.Error(), "forcing the stop failed") {
+			t.Errorf("err = %v, want the failed stop of a container that is not frozen", f.err)
 		}
 	})
 }

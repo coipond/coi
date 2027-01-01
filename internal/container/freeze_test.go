@@ -1,14 +1,11 @@
 package container
 
 import (
-	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/coipond/coi/internal/flock"
 )
 
 func TestFreeze(t *testing.T) {
@@ -35,140 +32,6 @@ func TestFreeze(t *testing.T) {
 	}
 }
 
-// Unfreeze uses the state API: `incus start` would start a stopped container.
-func TestUnfreeze(t *testing.T) {
-	log := fakeIncusScript(t, "exit 0")
-	if err := Unfreeze("c1"); err != nil {
-		t.Fatal(err)
-	}
-	want := `query -X PUT --wait --data {"action":"unfreeze"} /1.0/instances/c1/state?project=` + IncusProject + "\n"
-	if b, _ := os.ReadFile(log); string(b) != want {
-		t.Errorf("calls = %q, want %q", b, want)
-	}
-
-	fakeIncusScript(t, `echo "Error: The container isn't running" >&2; exit 1`)
-	if err := Unfreeze("c1"); err == nil {
-		t.Error("Unfreeze() = nil on a stopped container")
-	}
-}
-
-func TestLockFreeze(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	prev := freezeLockWait
-	t.Cleanup(func() { freezeLockWait = prev })
-	freezeLockWait = 10 * time.Second
-	path := filepath.Join(os.Getenv("HOME"), ".coi", "run", "c1.freeze.lock")
-
-	release := LockFreeze(t.Context(), "c1")
-	if _, err := flock.TryLock(path); err == nil {
-		t.Fatal("the lock is free while it is held")
-	}
-	LockFreeze(t.Context(), "c2")() // another container's lock is free
-
-	got := make(chan func(), 1)
-	go func() { got <- LockFreeze(t.Context(), "c1") }()
-	select {
-	case <-got:
-		t.Fatal("a second holder got the lock")
-	case <-time.After(50 * time.Millisecond):
-	}
-	release()
-	release = <-got
-	defer release()
-
-	// A lock that cannot be taken at all does not make the caller wait.
-	if err := os.Mkdir(filepath.Join(filepath.Dir(path), "c3.freeze.lock"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	LockFreeze(t.Context(), "c3")()
-	if d := time.Since(start); d > freezeLockWait/2 {
-		t.Errorf("waited %s for a lock that cannot be opened", d)
-	}
-
-	// A lock held for longer than the wait does not stop the caller.
-	freezeLockWait = 20 * time.Millisecond
-	LockFreeze(t.Context(), "c1")()
-}
-
-// While the lock's holder keeps the container frozen, everyone else waits.
-func TestLockFreeze_WaitsWhileTheContainerIsFrozen(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	prev := freezeLockWait
-	t.Cleanup(func() { freezeLockWait = prev })
-	freezeLockWait = 20 * time.Millisecond
-	fakeIncusScript(t, `case "$*" in *list*) echo "c1,FROZEN" ;; esac`)
-
-	release := LockFreeze(t.Context(), "c1")
-	got := make(chan func(), 1)
-	go func() { got <- LockFreeze(t.Context(), "c1") }()
-	select {
-	case <-got:
-		t.Fatal("went on although the holder keeps the container frozen")
-	case <-time.After(300 * time.Millisecond):
-	}
-	release()
-	(<-got)()
-
-	release = LockFreeze(t.Context(), "c1")
-	defer release()
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	LockFreeze(ctx, "c1")() // must return at the end of ctx
-}
-
-// Every stop waits until a change that froze the container is over.
-func TestStops_WaitForTheFreezeLock(t *testing.T) {
-	for name, stop := range map[string]func() error{
-		"graceful":       func() error { return NewManager("c1").Stop(false) },
-		"forced":         func() error { return NewManager("c1").Stop(true) },
-		"delete":         func() error { return NewManager("c1").Delete(true) },
-		"restart":        func() error { return RestartContainer("c1") },
-		"quiet graceful": func() error { _, err := StopContainerQuiet(t.Context(), "c1", false); return err },
-		"quiet forced":   func() error { _, err := StopContainerQuiet(t.Context(), "c1", true); return err },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			logPath := filepath.Join(t.TempDir(), "calls")
-			fakeIncusScript(t, `echo "$*" >> `+logPath)
-			release := LockFreeze(t.Context(), "c1")
-			done := make(chan error, 1)
-			go func() { done <- stop() }()
-			time.Sleep(100 * time.Millisecond)
-			if b, _ := os.ReadFile(logPath); len(b) != 0 {
-				t.Errorf("calls while the lock was held: %s", b)
-			}
-			release()
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-			if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), "c1") {
-				t.Errorf("calls = %q, want the stop", b)
-			}
-		})
-	}
-}
-
-func TestLockFreezeForStop(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	prevLock, prevStop := freezeLockWait, stopLockWait
-	t.Cleanup(func() { freezeLockWait, stopLockWait = prevLock, prevStop })
-	fakeIncusScript(t, `case "$*" in *list*) echo "c1,FROZEN" ;; esac`)
-	path := filepath.Join(os.Getenv("HOME"), ".coi", "run", "c1.freeze.lock")
-
-	LockFreezeForStop(t.Context(), "c1", true)()
-	if _, err := os.Stat(path); err == nil {
-		t.Error("a forced stop made a lock file for a container that never had one")
-	}
-	release := LockFreezeForStop(t.Context(), "c1", false)
-	defer release()
-	if _, err := flock.TryLock(path); err == nil {
-		t.Error("a graceful stop does not hold the lock")
-	}
-	freezeLockWait, stopLockWait = 10*time.Millisecond, 50*time.Millisecond
-	LockFreezeForStop(context.Background(), "c1", true)() // must not wait forever
-}
-
 // statusFile puts an incus on PATH that lists c1 with the status in the
 // returned file, and with config as its config.
 func statusFile(t *testing.T, status, config string) (path, log string) {
@@ -182,64 +45,6 @@ func statusFile(t *testing.T, status, config string) (path, log string) {
   *"config show "*) printf '`+config+`' ;;
 esac`)
 	return path, log
-}
-
-// A container that is frozen only while someone holds the lock is running.
-func TestSettledStatus(t *testing.T) {
-	prevLock, prevStop := freezeLockWait, stopLockWait
-	t.Cleanup(func() { freezeLockWait, stopLockWait = prevLock, prevStop })
-
-	t.Run("momentary freeze", func(t *testing.T) {
-		for name, running := range map[string]func() (bool, error){
-			"ContainerRunning": func() (bool, error) { return ContainerRunning("c1") },
-			"ListRunningContainerNames": func() (bool, error) {
-				names, err := ListRunningContainerNames("")
-				return len(names) == 1, err
-			},
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Setenv("HOME", t.TempDir())
-				path, _ := statusFile(t, "FROZEN", "")
-				release := LockFreeze(t.Context(), "c1")
-				go func() {
-					time.Sleep(100 * time.Millisecond)
-					_ = os.WriteFile(path, []byte("RUNNING"), 0o600)
-					release()
-				}()
-				if got, err := running(); err != nil || !got {
-					t.Errorf("running = %v, %v", got, err)
-				}
-				held, err := flock.TryLock(filepath.Join(os.Getenv("HOME"), ".coi", "run", "c1.freeze.lock"))
-				if err != nil {
-					t.Fatalf("the lock is still held: %v", err)
-				}
-				_ = held.Close()
-			})
-		}
-	})
-	t.Run("frozen for good", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		_, log := statusFile(t, "FROZEN", "")
-		if status, listed, err := SettledStatus("c1"); err != nil || !listed || status != "FROZEN" {
-			t.Errorf("status = %q, %v, %v", status, listed, err)
-		}
-		if b, _ := os.ReadFile(log); strings.Count(string(b), " list ") != 1 {
-			t.Errorf("want one read for a container whose lock nobody took:\n%s", b)
-		}
-		LockFreeze(t.Context(), "c1")()
-		if status, listed, err := SettledStatus("c1"); err != nil || !listed || status != "FROZEN" {
-			t.Errorf("status = %q, %v, %v with a free lock", status, listed, err)
-		}
-	})
-	t.Run("held too long", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		statusFile(t, "FROZEN", "")
-		defer LockFreeze(t.Context(), "c1")()
-		freezeLockWait, stopLockWait = 10*time.Millisecond, 50*time.Millisecond
-		if running, err := ContainerRunning("c1"); err == nil {
-			t.Errorf("running = %v without an error", running)
-		}
-	})
 }
 
 // A graceful stop would resume a frozen container with a replaced file
@@ -271,43 +76,6 @@ func TestGracefulStop_ForcesAFrozenContainerWithMasks(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// Frozen containers in a listing cost one more Incus call together, not one
-// each, and the ones whose lock nobody ever took cost none.
-func TestSettleStatuses_OneCallForAll(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	log := fakeIncusScript(t, `printf 'a,FROZEN\nb,RUNNING\nd,RUNNING\n'`)
-	listed := []ContainerStatus{{Name: "d", Status: "FROZEN"}, {Name: "b", Status: "FROZEN"}, {Name: "gone", Status: "FROZEN"}, {Name: "a", Status: "FROZEN"}, {Name: "e", Status: "STOPPED"}}
-	settle := func(wantCalls int, want ...string) {
-		t.Helper()
-		before, _ := os.ReadFile(log)
-		got, err := SettleStatuses(listed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, c := range got {
-			if c.Name != listed[i].Name || c.Status != want[i] {
-				t.Errorf("%d = %+v, want %s %q", i, c, listed[i].Name, want[i])
-			}
-		}
-		after, _ := os.ReadFile(log)
-		if n := strings.Count(string(after[len(before):]), "\n"); n != wantCalls {
-			t.Errorf("%d Incus calls, want %d:\n%s", n, wantCalls, after)
-		}
-	}
-	settle(0, "FROZEN", "FROZEN", "FROZEN", "FROZEN", "STOPPED")
-	for _, name := range []string{"a", "b", "gone"} { // not d
-		LockFreeze(t.Context(), name)()
-	}
-	settle(1, "FROZEN", "RUNNING", "", "FROZEN", "STOPPED")
-	for _, name := range []string{"a", "b", "gone"} {
-		held, err := flock.TryLock(filepath.Join(os.Getenv("HOME"), ".coi", "run", name+".freeze.lock"))
-		if err != nil {
-			t.Fatalf("the lock of %s is still held: %v", name, err)
-		}
-		_ = held.Close()
 	}
 }
 
@@ -354,30 +122,23 @@ func TestCacheContainerJSON_DropsAStaleAnswer(t *testing.T) {
 	}
 }
 
-// The locks are taken in the order of the names, whatever the order of the
-// listing: two callers would otherwise wait for each other.
-func TestSettleStatuses_LocksInNameOrder(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	fakeIncusScript(t, `printf 'a,RUNNING\nb,RUNNING\n'`)
-	LockFreeze(t.Context(), "b")() // leaves the lock file
-	releaseA := LockFreeze(t.Context(), "a")
-	done := make(chan error, 1)
-	go func() {
-		_, err := SettleStatuses([]ContainerStatus{{Name: "b", Status: "FROZEN"}, {Name: "a", Status: "FROZEN"}})
-		done <- err
-	}()
-	time.Sleep(200 * time.Millisecond) // it now waits for a
-	path, err := freezeLockPath("b")
-	if err != nil {
-		t.Fatal(err)
+func TestMountPoints(t *testing.T) {
+	log := fakeIncusScript(t, `cat <<'EOF'
+1 2 0:3 / / rw shared:1 - zfs a rw
+4 1 0:5 /x /workspace/.env ro,relatime - zfs b rw
+6 1 0:7 / /workspace/a\040b\134c ro - zfs d rw
+
+short line
+EOF`)
+	got, err := MountPoints(t.Context(), "c1")
+	if want := map[string]bool{"/": true, "/workspace/.env": true, `/workspace/a b\c`: true}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("MountPoints() = %v, %v, want %v", got, err, want)
 	}
-	if f, err := flock.TryLock(path); err != nil {
-		t.Errorf("the lock of b is taken before the lock of a: %v", err)
-	} else {
-		_ = f.Close()
+	if b, _ := os.ReadFile(log); !strings.HasSuffix(string(b), "file pull c1/proc/1/mountinfo -\n") {
+		t.Errorf("calls = %q", b)
 	}
-	releaseA()
-	if err := <-done; err != nil {
-		t.Error(err)
+	fakeIncusScript(t, `exit 1`)
+	if _, err := MountPoints(t.Context(), "c1"); err == nil {
+		t.Error("no error for unreadable mounts")
 	}
 }
