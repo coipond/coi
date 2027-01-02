@@ -473,7 +473,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				if changed {
 					// Never silent: this rewrite also resets any manual `incus
 					// config set` hardening back to policy (mirrors setup.go).
-					logFn("Reconciled docker/kernel-hardening settings to the current config (any manual security.nesting/syscalls overrides were reset)")
+					logFn(container.KernelSurfaceReconcileNotice)
 				}
 				if err := session.ReconcileLimits(s.containerName, a.cfg.Incus.Project, &a.cfg.Limits, logFn); err != nil {
 					return err

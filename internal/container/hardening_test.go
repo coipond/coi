@@ -229,6 +229,72 @@ func TestKernelSurfaceViolations(t *testing.T) {
 	}
 }
 
+// profileSurfaceViolations is, for a container Coi must not write to, the only
+// check of the profile-supplied intercept and low-port keys, so every key it
+// owns is pinned here: a widening value the profile supplies alone (expanded
+// set, instance-local empty) is reported; one the instance carries itself is
+// not (it is the owner's own setting, and convergence or the owner can fix
+// it); and a deny-list gap is never profile-caused.
+func TestProfileSurfaceViolations(t *testing.T) {
+	hardened := HardeningPolicy{Docker: false, ReduceKernelSurface: true}
+	dockerOff := HardeningPolicy{Docker: false}
+	fullDeny := kernelSurfaceDenyValue(hardened)
+	const lowPort = "linux.sysctl.net.ipv4.ip_unprivileged_port_start"
+
+	// Each boolean key, profile-only: every truthy spelling is one violation
+	// naming the key.
+	for _, key := range []string{"security.nesting", "security.syscalls.intercept.mknod", "security.syscalls.intercept.setxattr"} {
+		for _, spelling := range []string{"true", "1", "yes", "on"} {
+			expanded := map[string]string{key: spelling, "security.syscalls.deny": fullDeny}
+			local := map[string]string{"security.syscalls.deny": fullDeny}
+			v := profileSurfaceViolations(expanded, local, hardened)
+			if len(v) != 1 || !strings.HasPrefix(v[0], key+"=") {
+				t.Errorf("%s=%q profile-only: want one violation naming the key, got %v", key, spelling, v)
+			}
+		}
+		// The instance carries the same widening value too: not reported as
+		// a profile violation (the expanded value is then the instance's own).
+		both := map[string]string{key: "true", "security.syscalls.deny": fullDeny}
+		if v := profileSurfaceViolations(both, both, hardened); len(v) != 0 {
+			t.Errorf("%s carried by the instance: want no violation, got %v", key, v)
+		}
+	}
+
+	// Low-port, profile-only: only values below the kernel default 1024 widen
+	// (an unparseable value fails closed); 1024+ and unset do not.
+	for val, want := range map[string]int{"0": 1, "80": 1, "junk": 1, "1024": 0, "4096": 0, "": 0} {
+		expanded := map[string]string{lowPort: val, "security.syscalls.deny": fullDeny}
+		local := map[string]string{"security.syscalls.deny": fullDeny}
+		if v := profileSurfaceViolations(expanded, local, hardened); len(v) != want {
+			t.Errorf("low-port=%q profile-only: want %d violation(s), got %v", val, want, v)
+		}
+	}
+	// A low port the instance carries itself is not reported.
+	bothLow := map[string]string{lowPort: "0", "security.syscalls.deny": fullDeny}
+	if v := profileSurfaceViolations(bothLow, bothLow, hardened); len(v) != 0 {
+		t.Errorf("instance-carried low port: want no violation, got %v", v)
+	}
+
+	// A deny-list gap is never profile-caused (an instance-local deny list
+	// overrides a profile's), even under the deny tier: nothing here reports
+	// security.syscalls.deny.
+	gap := map[string]string{"security.nesting": "false"}
+	if v := profileSurfaceViolations(gap, gap, hardened); len(v) != 0 {
+		t.Errorf("a missing deny list is never a profile violation, got %v", v)
+	}
+
+	// docker=false without a deny tier still reports profile-pinned keys.
+	if v := profileSurfaceViolations(map[string]string{"security.syscalls.intercept.mknod": "true"}, map[string]string{}, dockerOff); len(v) != 1 {
+		t.Errorf("docker-off profile mknod: want one violation, got %v", v)
+	}
+
+	// The default (docker-on) policy has nothing to report.
+	nest := map[string]string{"security.nesting": "true"}
+	if v := profileSurfaceViolations(nest, nest, DefaultHardeningPolicy()); v != nil {
+		t.Errorf("default policy must report nothing, got %v", v)
+	}
+}
+
 // The deny list itself: each syscall exactly once, no accidental edits.
 func TestKernelSurfaceDenySyscalls(t *testing.T) {
 	want := []string{
