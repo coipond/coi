@@ -441,10 +441,11 @@ type EgressPermits struct {
 	mu sync.RWMutex
 	// rules: nil until a read returned rules for this container.
 	rules []egressRule
-	// input: the container's input-chain rules; empty only when the coi input
-	// chain holds none for it (a host that never set one up: allow_host_access
-	// skips the host-input rules, but blockDNS still adds its port-53 rejects).
-	// Empty leaves the forward verdict standing for host addresses.
+	// input: the container's input-chain rules; empty when the chain holds
+	// none for it (allow_host_access emits no host-input rules — in allowlist
+	// mode only blockDNS's port-53 rejects remain — and a host that never set
+	// a coi input chain has none at all). Empty means the input path blocks
+	// nothing, so host addresses read as accepted.
 	input []egressRule
 	// hostAddrs: the host's IPv4 addresses at the last successful read; a
 	// failed read (empty) keeps the previous ones.
@@ -534,11 +535,12 @@ func (p *EgressPermits) Permits(proto, ipStr string, port int, established bool)
 		if net.ParseIP(p.containerIP).Equal(ip) {
 			return true
 		}
-		// The input chain decides host addresses only when the container has
-		// rules there: without them (no coi input chain) the forward verdict
-		// stands, because the input chain's accept policy would then answer
-		// for traffic it never saw.
-		if len(input) > 0 && hostAddrs[ip.String()] {
+		// Traffic to an address the host owns is delivered through the input
+		// hook and never traverses the forward chain, so the input chain
+		// decides it. With no rules for this container there (no coi input
+		// chain, or none emitted: allow_host_access) the input path blocks
+		// nothing, and the forward verdict must not answer for it.
+		if hostAddrs[ip.String()] {
 			if established {
 				return true
 			}

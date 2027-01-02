@@ -46,11 +46,11 @@ def test_restricted_host_connects_in_not_flagged(test_workspace, coi_binary):
         ip = container_ipv4(container_name)
         assert ip, f"{container_name} has no IPv4 for the host to reach"
         # The host opens a connection into the container and holds it open: the
-        # container's socket reads <container>:8099 -> <gateway>:<ephemeral>.
+        # container's socket reads <container>:8099 -> <gateway>:<ephemeral>,
+        # ESTABLISHED (asking for the page would make the server close its side
+        # and leave FIN_WAIT2).
         inbound = socket.create_connection((ip, LISTEN_PORT), timeout=10)
         try:
-            inbound.sendall(b"GET / HTTP/1.0\r\n\r\n")
-            inbound.recv(64)
             # A control the monitor must flag: proves it polled while the
             # inbound connection was open.
             control = "10.10.10.10"

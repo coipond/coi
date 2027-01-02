@@ -458,32 +458,38 @@ func TestEgressPermits_HostProxyUsesInputChain(t *testing.T) {
 	})
 }
 
-// Without input rules for the container (a host that never set up a coi input
-// chain, or one holding only other containers' rules) the forward verdict
-// stands for host addresses: an empty input read must not turn accepted host
-// traffic into "rejected". (allow_host_access skips the host-input rules, but
-// blockDNS still adds its port-53 rejects, so the container's input rules are
-// rarely empty — see TestEgressPermits_InputPolicyAccept.)
-func TestEgressPermits_NoInputRulesForwardStands(t *testing.T) {
+// restrictedForwardBlocksPrivate is restricted mode's forward chain with the
+// RFC1918 block on (the default): every private destination, the host's own
+// address included, is rejected there — the input chain is what decides host
+// traffic.
+var restrictedForwardBlocksPrivate = chainJSON(
+	rule("coi-10.1.2.3", saddrMatch, daddr(`{"prefix": {"addr": "192.168.0.0", "len": 16}}`), rejectVerdct),
+	rule("coi-10.1.2.3", saddrMatch, `{"accept": null}`),
+)
+
+// An address of the host is decided by the input chain even when the container
+// has no rules there: no rules means coi does not block the input path (an old
+// host with no coi input chain, or allow_host_access, which emits none), while
+// the forward chain rejects the private range the host address sits in. An
+// address the host does not own keeps the forward reject.
+func TestEgressPermits_NoInputRulesAcceptsHost(t *testing.T) {
 	otherContainer := rule("coi-10.9.9.9",
 		`{"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "10.9.9.9"}}`,
 		rejectVerdct)
-	for name, input := range map[string][]byte{
-		"missing chain": nil,
-		"foreign rules": chainJSON(otherContainer),
+	for name, listing := range map[string]string{
+		"missing chain": "",
+		"foreign rules": string(chainJSON(otherContainer)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			var listing string
-			if input != nil {
-				listing = string(input)
-			}
-			fakePermitHost(t, string(restrictedForward), listing)
-			stubHostAddrs(t, "10.1.2.1")
+			fakePermitHost(t, string(restrictedForwardBlocksPrivate), listing)
+			stubHostAddrs(t, "10.1.2.1", "192.168.5.5")
 			p := NewEgressPermits("10.1.2.3", nil, nil)
 			p.Refresh()
-			if !p.Permits("tcp", "10.1.2.1", 8080, false) {
-				t.Error("the forward gateway accept must stand without input rules")
-			}
+			checkPermitsVia(t, p, []permitCase{
+				{"tcp", "192.168.5.5", 3000, true}, // the forward chain rejects it as private
+				{"udp", "10.1.2.1", 8080, true},
+				{"tcp", "192.168.5.9", 3000, false}, // not the host's own address: the forward reject
+			})
 		})
 	}
 }
@@ -520,10 +526,11 @@ func checkPermitsVia(t *testing.T, p *EgressPermits, cases []permitCase) {
 	}
 }
 
-// dnsRejectsOnly is the input chain of an allow_host_access container: coi
-// skips the host-input rules there, but blockDNS still adds its two port-53
-// rejects, so the container's input rules are not empty even though the host
-// is open.
+// dnsRejectsOnly is the input chain of an allowlist-mode allow_host_access
+// container: coi skips the host-input rules there, but blockDNS (allowlist
+// mode only) still adds its two port-53 rejects, so those rules are not empty
+// even though the host is open. A restricted allow_host_access container has
+// no input rules at all.
 var dnsRejectsOnly = chainJSON(
 	rule("coi-10.1.2.3", saddrMatch, l4TCPUDP, dport("th", `53`), tcpResetVerdct),
 	rule("coi-10.1.2.3", saddrMatch, l4TCPUDP, dport("th", `53`), rejectVerdct),
@@ -582,9 +589,7 @@ func TestEgressPermits_InboundHostConnection(t *testing.T) {
 // the forward chain's gateway accept exempt a rejected attempt to the host.
 func TestEgressPermits_FailedHostAddrsKeepsSnapshot(t *testing.T) {
 	fakePermitHost(t, string(restrictedForward), string(restrictedInputChain))
-	prev := hostIPv4Addrs
-	t.Cleanup(func() { hostIPv4Addrs = prev })
-	hostIPv4Addrs = func() map[string]bool { return map[string]bool{"10.1.2.1": true} }
+	stubHostAddrs(t, "10.1.2.1")
 	p := NewEgressPermits("10.1.2.3", nil, nil)
 	p.Refresh()
 	if p.Permits("tcp", "10.1.2.1", 8080, false) {
