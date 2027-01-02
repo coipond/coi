@@ -534,21 +534,30 @@ var ownDockerKeys = map[string]string{
 // back: the container keeps the keys it had, so a user who later relaxes the
 // setting gets the container they had, not one stripped of its own config.
 func TestContainerStart_RefusalWritesBackWhenProfilePinsOwnKeys(t *testing.T) {
-	const name = "coi-ksstart-restore-1"
-	setupProfilesHome(t, nil, kernelSurfaceDockerOffUserConfig)
-	logPath, state := kernelSurfaceLayeredIncus(t, name, ownDockerKeys, map[string]string{"security.nesting": "true"}, false)
-	before := state()
+	for _, tc := range []struct{ name, container, config string }{
+		{"docker off", "coi-ksstart-restore-1", kernelSurfaceDockerOffUserConfig},
+		// Convergence also adds a syscall deny list the container never had, so
+		// the write-back must unset it.
+		{"reduced surface", "coi-ksstart-restore-2", kernelSurfaceUserConfig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := tc.container
+			setupProfilesHome(t, nil, tc.config)
+			logPath, state := kernelSurfaceLayeredIncus(t, name, ownDockerKeys, map[string]string{"security.nesting": "true"}, false)
+			before := state()
 
-	err := executeArgs(t, "container", "start", name)
-	if err == nil || !strings.Contains(err.Error(), "kernel-surface policy cannot be enforced") {
-		t.Fatalf("err = %v, want the profile-violation refusal", err)
-	}
-	if state() != before {
-		t.Errorf("a refused start must leave the container's own keys as found; before %q after %q", before, state())
-	}
-	b, _ := os.ReadFile(logPath)
-	if callIndex(string(b), "start "+name) >= 0 {
-		t.Errorf("the container must not boot; calls:\n%s", b)
+			err := executeArgs(t, "container", "start", name)
+			if err == nil || !strings.Contains(err.Error(), "kernel-surface policy cannot be enforced") {
+				t.Fatalf("err = %v, want the profile-violation refusal", err)
+			}
+			if state() != before {
+				t.Errorf("a refused start must leave the container's own keys as found; before %q after %q", before, state())
+			}
+			b, _ := os.ReadFile(logPath)
+			if callIndex(string(b), "start "+name) >= 0 {
+				t.Errorf("the container must not boot; calls:\n%s", b)
+			}
+		})
 	}
 }
 
@@ -640,6 +649,16 @@ exit 0
 	return logPath
 }
 
+// requireRecreated fails the test unless the call log shows a second `incus
+// init` after a start: a launch refused on its first creation exercises no
+// recreate.
+func requireRecreated(t *testing.T, log string) {
+	t.Helper()
+	if inits, starts := strings.Count(log, " init "), strings.Count(log, " start "); inits != 2 || starts != 1 {
+		t.Fatalf("got %d inits and %d starts, want 2 and 1; calls:\n%s", inits, starts, log)
+	}
+}
+
 // An ephemeral launch whose start fails and whose container Incus deletes is
 // recreated by the start fallbacks. When a step on the recreated container
 // refuses before its start — here the egress cap the NIC setup applies — the
@@ -656,6 +675,7 @@ func TestContainerLaunch_EphemeralRecreateNICFailureDeletes(t *testing.T) {
 		t.Fatal("want the failed launch to fail")
 	}
 	b, _ := os.ReadFile(logPath)
+	requireRecreated(t, string(b))
 	if !strings.Contains(string(b), "delete "+name) {
 		t.Errorf("the recreated container must be deleted when its NIC setup refuses; calls:\n%s", b)
 	}
@@ -667,15 +687,17 @@ func TestContainerLaunch_EphemeralRecreateNICFailureDeletes(t *testing.T) {
 // refusal belongs to the recreated container — which must be deleted.
 func TestContainerLaunch_EphemeralRecreateCheckRefusalDeletes(t *testing.T) {
 	const name = "coi-kslaunch-recreate-2"
-	setupProfilesHome(t, nil, kernelSurfaceUserConfig)
+	setupProfilesHome(t, nil, kernelSurfaceDockerOffUserConfig)
 	expanded := `  *"config show --expanded "*` + name + `*) if [ $(wc -l < $d/inits) -ge 2 ]; then printf 'config:\n  security.nesting: "true"\ndevices: {}\n'; else printf 'config: {}\ndevices: {}\n'; fi ;;` + "\n"
 	logPath := fakeEphemeralRecreate(t, name, expanded, false)
 
 	err := executeArgs(t, "container", "launch", "--ephemeral", "coi-default", name)
-	if err == nil || !strings.Contains(err.Error(), "kernel-surface policy cannot be enforced") {
+	if err == nil || !strings.Contains(err.Error(), "kernel-surface policy cannot be enforced") ||
+		!strings.Contains(err.Error(), "security.nesting=true") {
 		t.Fatalf("err = %v, want the profile-violation refusal on the recreated container", err)
 	}
 	b, _ := os.ReadFile(logPath)
+	requireRecreated(t, string(b))
 	if !strings.Contains(string(b), "delete "+name) {
 		t.Errorf("the recreated container must be deleted when a check refuses it; calls:\n%s", b)
 	}
@@ -694,6 +716,7 @@ func TestContainerLaunch_EphemeralRecreateInitFailureDeletesNothing(t *testing.T
 		t.Fatal("want the failed launch to fail")
 	}
 	b, _ := os.ReadFile(logPath)
+	requireRecreated(t, string(b))
 	if strings.Contains(string(b), "delete "+name) {
 		t.Errorf("a container the recreate did not create must not be deleted; calls:\n%s", b)
 	}
