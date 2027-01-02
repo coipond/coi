@@ -1686,11 +1686,40 @@ func StopContainer(containerName string) error {
 // The captured stdout is returned, and on failure the *ExitError carries the
 // subprocess stderr, so the caller can route both to the session log.
 func StopContainerQuiet(ctx context.Context, containerName string, force bool) (string, error) {
-	args := []string{"stop", containerName}
-	if force {
-		args = append(args, "--force")
+	return IncusOutputContext(ctx, stopArgs(ctx, containerName, force)...)
+}
+
+// stopArgs returns the `incus stop` arguments. A graceful stop resumes a
+// frozen container first, which would show a secret_paths file that the host
+// replaced meanwhile, so one with secret masks is stopped by force.
+func stopArgs(ctx context.Context, containerName string, force bool) []string {
+	if !force && HasSecretMasks(containerName) {
+		status, listed, err := ListedStatusContext(ctx, containerName)
+		force = err == nil && listed && StatusIsFrozen(status)
 	}
-	return IncusOutputContext(ctx, args...)
+	if force {
+		return []string{"stop", containerName, "--force"}
+	}
+	return []string{"stop", containerName}
+}
+
+// SecretMaskDevicePrefix starts the names of the devices that hide the
+// secret_paths files.
+const SecretMaskDevicePrefix = "mask-"
+
+// HasSecretMasks reports whether the container has secret mask devices. A
+// container whose devices cannot be read counts as having some.
+func HasSecretMasks(containerName string) bool {
+	disks, err := NewManager(containerName).DiskDevices()
+	if err != nil {
+		return true
+	}
+	for name := range disks {
+		if strings.HasPrefix(name, SecretMaskDevicePrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // RestartContainer force-restarts a container through Incus' restart, never
@@ -2120,12 +2149,18 @@ func ListRunningContainerNames(filter string) ([]string, error) {
 // ContainerFullJSON returns the `/1.0/instances/<name>?recursion=1` JSON of
 // one container: its config, expanded devices and state. Unlike
 // `incus list <name> --format=json`, which loads the full state of every
-// instance whose name the filter matches, it fetches one.
+// instance whose name the filter matches, it fetches one. The config cache
+// keeps the config and devices of the answer.
 func ContainerFullJSON(containerName string) (string, error) {
 	// `incus query` rejects --project, so the project goes in the URL.
 	query := fmt.Sprintf("/1.0/instances/%s?recursion=1&project=%s",
 		url.PathEscape(containerName), url.QueryEscape(IncusProject))
-	return incusQuery(query)
+	gen := configCacheGeneration()
+	output, err := incusQuery(query)
+	if err == nil {
+		cacheContainerJSON(containerName, output, gen)
+	}
+	return output, err
 }
 
 // ImageJSON returns the `/1.0/images/<fingerprint>` JSON of one image (ref: a

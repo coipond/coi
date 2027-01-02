@@ -210,7 +210,7 @@ type securityDeviceStripper interface {
 // (workspace, git-worktree-common) are deliberately NOT here.
 const (
 	protectDevicePrefix = "protect-"
-	maskDevicePrefix    = "mask-"
+	maskDevicePrefix    = container.SecretMaskDevicePrefix
 	gitcDevicePrefix    = "gitc-"
 	pinDevicePrefix     = "pin-"
 )

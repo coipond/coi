@@ -511,25 +511,26 @@ func (a *App) shellCleanupOptions(s *shellState) session.CleanupOptions {
 	}
 }
 
-// startMonitoringPhase starts the session's security monitoring and runtime
-// limit in a per-container supervisor (see supervise.go) that outlives this
-// command. If the supervisor can't start, it falls back to running the
-// monitors in-process (startSessionMonitoring, shared with the run pipeline),
-// whose teardown stops them.
+// startMonitoringPhase starts the session's security monitoring, runtime limit
+// and secret_paths watch in a per-container supervisor (see supervise.go) that
+// outlives this command. If the supervisor can't start, it falls back to
+// running the monitors in-process (startSessionMonitoring, shared with the run
+// pipeline), whose teardown stops them.
 func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
-			// Hand monitoring and the runtime limit to a supervisor that lives
-			// as long as the container, so they keep running after this
-			// command returns (--background, detach, or exiting the agent
-			// with the container kept running).
+			// Hand all three to a supervisor that lives as long as the
+			// container, so they keep running after this command returns
+			// (--background, detach, or exiting the agent with the container
+			// kept running).
 			var runtime config.RuntimeLimits
 			if s.setupOpts.LimitsConfig != nil {
 				runtime = s.setupOpts.LimitsConfig.Runtime
 			}
-			if needsSupervisor(a.cfg, runtime) {
+			masks := a.secretMaskState(s.result.ContainerName, s.result.SecurityAppliedAt)
+			if needsSupervisor(a.cfg, runtime, masks) {
 				already, err := startSessionSupervisor(supervisorState{
 					ContainerName: s.result.ContainerName,
 					WorkspacePath: s.absWorkspace,
@@ -538,9 +539,10 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 					Monitoring:    a.cfg.Monitoring,
 					Detection:     a.cfg.Detection,
 					Runtime:       runtime,
+					SecretMasks:   masks,
 				}, s.result.Logger)
 				if err == nil {
-					fmt.Fprintln(os.Stderr, supervisorNotice(config.BoolVal(a.cfg.Monitoring.Enabled), runtime.MaxDuration, already, s.result.Logger.ErrPath()))
+					fmt.Fprintln(os.Stderr, supervisorNotice(config.BoolVal(a.cfg.Monitoring.Enabled), runtime.MaxDuration, masks != nil, already, s.result.Logger.ErrPath()))
 					// The supervisor enforces max_duration from here on.
 					if s.result.TimeoutMonitor != nil {
 						s.result.TimeoutMonitor.Stop()
@@ -548,7 +550,7 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 					}
 					return nil, nil
 				}
-				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring and the runtime limit stop when this command exits\n", err)
+				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring, the runtime limit and the secret_paths watch stop when this command exits\n", err)
 			}
 			// No supervisor means no state write: record the policy this
 			// session applies so `coi unfreeze` can rebuild it later.
@@ -556,7 +558,18 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 				fmt.Fprintf(os.Stderr, "Warning: could not save the session's network policy for coi unfreeze: %v\n", err)
 			}
 			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
-			return teardown, nil
+			if masks == nil {
+				return teardown, nil
+			}
+			stopWatch := startSecretMaskWatch(ctx, s.result.ContainerName, *masks, func(msg string) {
+				s.result.Logger.Errorf("[security] %s", msg)
+			})
+			return func() {
+				stopWatch()
+				if teardown != nil {
+					teardown()
+				}
+			}, nil
 		},
 	}
 }

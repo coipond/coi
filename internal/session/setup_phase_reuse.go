@@ -123,7 +123,10 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				return nil, fmt.Errorf("slot %d is already in use by a running container %s - this should not happen (bug in slot allocation)", st.opts.Slot, st.result.ContainerName)
 			}
 		} else {
-			// Container exists but is stopped
+			// Container exists but is stopped (or frozen)
+			if err := RefuseFrozenWithMasks(st.result.ContainerName); err != nil {
+				return nil, err
+			}
 			if st.opts.Persistent || st.opts.ContainerName != "" {
 				// Restart the stopped container
 				// This includes: persistent containers OR containers specified via --container flag

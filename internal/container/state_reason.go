@@ -19,7 +19,14 @@ type StateReason string
 const (
 	StateReasonMaxDuration StateReason = "max_duration"
 	StateReasonUser        StateReason = "user"
+	// StateReasonSecretPaths: a replaced secret_paths file could not be
+	// hidden again.
+	StateReasonSecretPaths StateReason = "secret_paths"
 )
+
+// SecretsRehiddenAtConfigKey records when coi last hid a replaced
+// secret_paths file again (UTC, RFC 3339).
+const SecretsRehiddenAtConfigKey = "user.coi.secrets_rehidden_at"
 
 // MonitorStateReason is the reason for a freeze by the security monitor on
 // the threat with the given title.
