@@ -169,12 +169,15 @@ func TestLoopbackExemptionScenarios(t *testing.T) {
 	}
 }
 
-// isLoopbackPython reads the addresses a Python one-liner shows: a socket tuple
-// (`("127.0.0.1", 8000)`), the host of a URL with or without a port, a
-// host:port endpoint anywhere in the line, and the word localhost. Every one of
-// them must be a literal loopback host, so a remote name or IP — however it is
-// spelled — a wildcard bind (0.0.0.0, ::, an empty host), an address that does
-// not read as a host, and showing no address at all all answer false.
+// isLoopbackPython reads the addresses a Python one-liner shows: a literal in
+// an address position (the one that opens a socket tuple, the value of `host=`
+// or `address=`, the first argument of a call that takes a host), the host of a
+// URL with or without a port, a host:port endpoint anywhere in the line, and a
+// literal that reads as host bytes. Every one of them must be a literal
+// loopback host, so a remote name or IP in one of those forms, a wildcard bind
+// (0.0.0.0, ::, an empty host), an address that does not read as a host, and
+// showing no address at all all answer false. A bare word outside an address
+// position is not read: it cannot be told from a printed label.
 func TestIsLoopbackPython(t *testing.T) {
 	socket := func(addr string) string {
 		return `python3 -c import socket; s=socket.socket(); s.connect(` + addr + `)`
@@ -227,9 +230,9 @@ func TestIsLoopbackPython(t *testing.T) {
 		{socket(`("localhost.example.com",1)`), false},
 		{socket(`("127.0.0.256",1)`), false},
 		{socket(`("evil.com:4444")`), false},
-		// A remote host is visible whatever it looks like: a name without a dot,
-		// a name whose last label is a source extension, a decimal address, an
-		// IPv6 zone, a name no pattern would call host bytes.
+		// In an address position a remote host is read whatever it looks like:
+		// a name without a dot, a name whose last label is a source extension,
+		// a decimal address, an IPv6 zone, a name no pattern calls host bytes.
 		{probe(`urlopen("http://evil.example.com/x")`), false},
 		{probe(`urlopen('https://10.0.0.5/x')`), false},
 		{probe(`urlopen("http://127.0.0.1:8000/"); urlopen("https://example.com/")`), false},
@@ -245,6 +248,15 @@ func TestIsLoopbackPython(t *testing.T) {
 		{socket(`("<broadcast>",80)`), false},
 		{probe(`r.connect("evil.sh:4444")`), false},
 		{probe(`print("see 10.0.0.9:4444")`), false},
+		// A bare word outside an address position is not read as a host: it
+		// cannot be told from a printed label. A line whose only address is one
+		// of these shows no address and keeps CRITICAL; next to a loopback one
+		// it reads as this machine only, which is the rest this check makes.
+		{probe(`smtplib.SMTP("attacker",25)`), true},
+		{probe(`ftplib.FTP("attacker")`), true},
+		{probe(`socket.gethostbyname_ex("attacker")`), true},
+		{probe(`r.connect(("""attacker""",4444))`), true},
+		{probe(`{"host":"attacker"}`), true},
 		// An unclear literal is no proof of a loopback address either.
 		{probe(`print("a:b")`), false},
 		{probe(`print("1.0")`), false},

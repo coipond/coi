@@ -769,7 +769,7 @@ func TestReverseShellPythonLoopbackAgentWrapper(t *testing.T) {
 			`source /tmp/snap.sh 2>/dev/null || true; case "$__cc_lib_rest" in ` +
 				`'"'"''"'"') break;; esac; eval 'python3 -c "import socket, time; ` +
 				`socket.create_connection((` + `'"'"'127.0.0.1'"'"'` +
-				`, 8000)); time.sleep(12)"' < /dev/null && pwd -P >| /tmp/cwd; sleep 12`,
+				`, 8000)); time.sleep(12)"' < /dev/null && pwd -P >| /tmp/cwd; sleep 12; true`,
 			ThreatLevelHigh,
 		},
 	} {

@@ -421,8 +421,10 @@ func pythonAllDigits(s string) bool {
 // literal outside an address position whose last label is a source or data
 // extension is a file name, as the network gate already reads it, and one whose
 // colon carries no port labels a value rather than naming an endpoint; a
-// literal in an address position that is a path names no host. A wildcard bind
-// is returned as "", so the caller sees an address that is not loopback.
+// literal in an address position that is a path names no host. A bare word
+// outside an address position is not read at all, because it cannot be told
+// from a printed label. A wildcard bind is returned as "", so the caller sees
+// an address that is not loopback.
 func pythonVisibleHosts(cmdLower string) []string {
 	cmd := pythonUnquoteShell(cmdLower)
 	hosts := hostPortHosts(cmd)
