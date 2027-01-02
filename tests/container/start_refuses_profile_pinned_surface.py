@@ -16,6 +16,7 @@ import os
 import subprocess
 
 from support.helpers import (
+    assert_kernel_surface_refusal,
     calculate_container_name,
     run_incus,
     write_trusted_coi_config,
@@ -46,11 +47,17 @@ def test_start_refuses_profile_pinned_surface(coi_binary, cleanup_containers, wo
         )
 
     try:
+        # === Phase 1: launch under the hardening ===
+
         launched = coi("launch", "coi-default", container_name)
         assert launched.returncode == 0, f"launch should succeed. stderr: {launched.stderr}"
 
+        # === Phase 2: stop it ===
+
         stopped = coi("stop", container_name)
         assert stopped.returncode == 0, f"stop should succeed. stderr: {stopped.stderr}"
+
+        # === Phase 3: attach a profile pinning the defeating key ===
 
         # A profile pinning a key the hardening needs unset, attached to just
         # this container: its expanded config now carries security.nesting=true,
@@ -62,18 +69,10 @@ def test_start_refuses_profile_pinned_surface(coi_binary, cleanup_containers, wo
         attached = run_incus("profile", "add", container_name, profile)
         assert attached.returncode == 0, f"Failed to attach profile: {attached.stderr}"
 
-        started = coi("start", container_name)
-        assert started.returncode == 1, (
-            f"coi container start must refuse with exit 1; got {started.returncode}.\n"
-            f"stdout:\n{started.stdout}\nstderr:\n{started.stderr}"
-        )
-        assert "kernel-surface policy cannot be enforced" in started.stderr, (
-            f"expected the kernel-surface refusal; stderr:\n{started.stderr}"
-        )
-        assert "security.nesting=true" in started.stderr, (
-            f"the refusal must name the pinned key; stderr:\n{started.stderr}"
-        )
+        # === Phase 4: start refuses naming the key and leaves it stopped ===
 
+        started = coi("start", container_name)
+        assert_kernel_surface_refusal(started)
         running = coi("running", container_name)
         assert running.returncode != 0, "a refused start must leave the container stopped"
     finally:

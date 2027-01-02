@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+import pytest
 from pexpect import EOF, TIMEOUT, spawn
 
 try:
@@ -2385,6 +2386,79 @@ def delete_storage_pool(name):
         ["incus", "storage", "delete", name],
         capture_output=True,
         timeout=30,
+    )
+
+
+def create_kernel_surface_refusal_project():
+    """Create a throwaway Incus project whose own default profile pins
+    security.nesting=true, so every new container in it carries a kernel surface
+    that defeats [security] reduce_kernel_surface; the shared default profile is
+    never touched. features.images=false shares the default project's images (so
+    coi-default is visible); features.profiles=true (the default) gives the
+    project its own default profile, which is where the key is pinned.
+
+    Skips the test when coi-default is absent or the caller may not create a
+    project. Returns the project name; clean up with
+    delete_kernel_surface_refusal_project in a finally.
+    """
+    if run_incus("image", "info", "coi-default").returncode != 0:
+        pytest.skip("coi-default base image not present")
+    project = f"coi-test-ks-{os.urandom(4).hex()}"
+    create = run_incus("project", "create", project, "-c", "features.images=false")
+    if create.returncode != 0:
+        if is_incus_permission_error(create.stderr):
+            pytest.skip(f"No permission to create incus project: {create.stderr}")
+        pytest.fail(f"Failed to create project {project}: {create.stderr}")
+    pin = run_incus("profile", "set", "default", "security.nesting", "true", "--project", project)
+    assert pin.returncode == 0, f"Failed to pin nesting: {pin.stderr}"
+    # The project's own default profile starts with no devices, and Incus picks a
+    # pool by itself only when the host has exactly one, so give it the host's
+    # root disk. The pool is read from the shared default profile (no --project):
+    # that is the one that carries a root device; the project's own profile has
+    # none yet.
+    pool = run_incus("profile", "device", "get", "default", "root", "pool").stdout.strip()
+    if pool:
+        disk = run_incus(
+            "profile",
+            "device",
+            "add",
+            "default",
+            "root",
+            "disk",
+            "path=/",
+            f"pool={pool}",
+            "--project",
+            project,
+        )
+        assert disk.returncode == 0, f"Failed to add a root disk: {disk.stderr}"
+    return project
+
+
+def delete_kernel_surface_refusal_project(project):
+    """Delete every container left in a throwaway kernel-surface project and the
+    project itself. Best-effort, safe to call from a finally."""
+    listing = run_incus("list", "--project", project, "--format=json")
+    try:
+        leftovers = [c["name"] for c in json.loads(listing.stdout)]
+    except (json.JSONDecodeError, KeyError):
+        leftovers = []
+    for name in leftovers:
+        run_incus("delete", name, "--project", project, "--force")
+    run_incus("project", "delete", project)
+
+
+def assert_kernel_surface_refusal(result):
+    """Assert a coi command refused to boot under a defeating Incus profile:
+    exit 1, the kernel-surface refusal, naming security.nesting=true."""
+    assert result.returncode == 1, (
+        f"coi must refuse with exit 1; got {result.returncode}.\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    assert "kernel-surface policy cannot be enforced" in result.stderr, (
+        f"expected the kernel-surface refusal; stderr:\n{result.stderr}"
+    )
+    assert "security.nesting=true" in result.stderr, (
+        f"the refusal must name the pinned key; stderr:\n{result.stderr}"
     )
 
 

@@ -16,14 +16,13 @@ Tests that:
 """
 
 import json
-import os
 import subprocess
 
-import pytest
-
 from support.helpers import (
+    assert_kernel_surface_refusal,
     calculate_container_name,
-    is_incus_permission_error,
+    create_kernel_surface_refusal_project,
+    delete_kernel_surface_refusal_project,
     run_incus,
     write_trusted_coi_config,
 )
@@ -34,51 +33,19 @@ def test_launch_deletes_created_on_profile_pinned_surface(coi_binary, workspace_
     Test that a refused coi container launch deletes the container it created.
 
     Flow:
-    1. Create a throwaway Incus project sharing the default project's images
-       and pin security.nesting=true on that project's own default profile
+    1. Create a throwaway Incus project whose own default profile pins
+       security.nesting=true, which every new container in it gets
     2. Run coi container launch in that project with reduce_kernel_surface = true
     3. Verify the refusal names the key, exits 1, and left no container behind
     """
-    if run_incus("image", "info", "coi-default").returncode != 0:
-        pytest.skip("coi-default base image not present")
-
     container_name = calculate_container_name(workspace_dir, 1)
-    project = f"coi-test-ks-{os.urandom(4).hex()}"
 
-    # features.images=false shares the default project's images, so the launch
-    # sees coi-default; features.profiles=true (the default) gives the project
-    # its own default profile, and that is where the key is pinned.
-    create = run_incus("project", "create", project, "-c", "features.images=false")
-    if create.returncode != 0:
-        if is_incus_permission_error(create.stderr):
-            pytest.skip(f"No permission to create incus project: {create.stderr}")
-        pytest.fail(f"Failed to create project {project}: {create.stderr}")
+    # === Phase 1: throwaway project pinning the defeating key ===
+
+    project = create_kernel_surface_refusal_project()
 
     try:
-        pin = run_incus(
-            "profile", "set", "default", "security.nesting", "true", "--project", project
-        )
-        assert pin.returncode == 0, f"Failed to pin nesting: {pin.stderr}"
-
-        # That profile starts with no devices, and Incus picks a pool by itself
-        # only when the host has exactly one, so give it the host's root disk.
-        pool = run_incus(
-            "profile", "device", "get", "default", "root", "pool", "--project", project
-        ).stdout.strip()
-        if pool:
-            disk = run_incus(
-                "profile",
-                "device",
-                "add",
-                "default",
-                "root",
-                "disk",
-                "path=/",
-                f"pool={pool}",
-                "--project",
-                project,
-            )
-            assert disk.returncode == 0, f"Failed to add a root disk: {disk.stderr}"
+        # === Phase 2: launch in that project under the hardening ===
 
         env = write_trusted_coi_config(
             f'[security]\nreduce_kernel_surface = true\n\n[incus]\nproject = "{project}"\n'
@@ -91,27 +58,13 @@ def test_launch_deletes_created_on_profile_pinned_surface(coi_binary, workspace_
             cwd=workspace_dir,
             env=env,
         )
-        assert result.returncode == 1, (
-            f"coi container launch must refuse with exit 1; got {result.returncode}.\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-        assert "kernel-surface policy cannot be enforced" in result.stderr, (
-            f"expected the kernel-surface refusal; stderr:\n{result.stderr}"
-        )
-        assert "security.nesting=true" in result.stderr, (
-            f"the refusal must name the pinned key; stderr:\n{result.stderr}"
-        )
 
+        # === Phase 3: the refusal names the key and leaves no container behind ===
+
+        assert_kernel_surface_refusal(result)
         listing = run_incus("list", "--project", project, "--format=json")
         assert json.loads(listing.stdout) == [], (
             f"a refused launch must leave no container behind: {listing.stdout}"
         )
     finally:
-        listing = run_incus("list", "--project", project, "--format=json")
-        try:
-            leftovers = [c["name"] for c in json.loads(listing.stdout)]
-        except (json.JSONDecodeError, KeyError):
-            leftovers = []
-        for name in leftovers:
-            run_incus("delete", name, "--project", project, "--force")
-        run_incus("project", "delete", project)
+        delete_kernel_surface_refusal_project(project)

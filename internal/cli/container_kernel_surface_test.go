@@ -88,8 +88,7 @@ func TestContainerStart_DefaultPolicyIgnoresPinnedSurface(t *testing.T) {
 
 // The check is gated on a stopped container: one already running is up, so
 // starting it never runs the surface refusal, even when a profile pins a
-// surface key. Removing the stopped-only gate would make this running
-// container refuse.
+// surface key.
 func TestContainerStart_RunningContainerSkipsTheCheck(t *testing.T) {
 	const name = "coi-ksstart-running-1"
 	setupProfilesHome(t, nil, kernelSurfaceUserConfig)
@@ -103,8 +102,11 @@ func TestContainerStart_RunningContainerSkipsTheCheck(t *testing.T) {
 // fakeLaunchCreatesIncus is a launch fake in which the name does not exist
 // until `incus init` runs: `list` reports it only after init created it, so a
 // launch that fails after init can tell a container it made from one it did
-// not. initFail makes `incus init` refuse (e.g. the name already exists).
-func fakeLaunchCreatesIncus(t *testing.T, name, expandedCase string, initFail bool) (logPath string) {
+// not. expandedCase and extraCase are extra `case` arms (the expanded config
+// the kernel-surface check reads; a failing `start`). initFail makes `incus
+// init` refuse; existsBeforeInit makes `list` report the name from the start,
+// as one Incus already has.
+func fakeLaunchCreatesIncus(t *testing.T, name, expandedCase, extraCase string, initFail, existsBeforeInit bool) (logPath string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath = filepath.Join(dir, "calls")
@@ -112,14 +114,20 @@ func fakeLaunchCreatesIncus(t *testing.T, name, expandedCase string, initFail bo
 	if initFail {
 		init = `echo "Error: The instance already exists" >&2; exit 1`
 	}
+	// A name Incus already has is reported before init; one this call makes only
+	// after init created it.
+	report := `[ -f "$d/created" ] && echo "`
+	if existsBeforeInit {
+		report = `echo "`
+	}
 	script := `#!/bin/sh
 d=` + dir + `
 echo "$*" >> ` + logPath + `
 case "$*" in
-` + expandedCase + `  *"init "*` + name + `*) ` + init + ` ;;
+` + expandedCase + extraCase + `  *"init "*` + name + `*) ` + init + ` ;;
   *"config show "*` + name + `*) printf 'config: {}\ndevices: {}\n' ;;
-  *"list "*"--columns=ns"*) [ -f "$d/created" ] && echo "` + name + `,STOPPED" ;;
-  *"list "*"--columns=n"*) [ -f "$d/created" ] && echo "` + name + `" ;;
+  *"list "*"--columns=ns"*) ` + report + name + `,STOPPED" ;;
+  *"list "*"--columns=n"*) ` + report + name + `" ;;
   *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
 esac
 exit 0
@@ -138,7 +146,7 @@ exit 0
 func TestContainerLaunch_KernelSurfaceRefusalDeletesCreatedInstance(t *testing.T) {
 	const name = "coi-kslaunch-refuse-1"
 	setupProfilesHome(t, nil, kernelSurfaceUserConfig)
-	logPath := fakeLaunchCreatesIncus(t, name, kernelSurfaceExpandedCase(name, true), false)
+	logPath := fakeLaunchCreatesIncus(t, name, kernelSurfaceExpandedCase(name, true), "", false, false)
 
 	err := executeArgs(t, "container", "launch", "coi-default", name)
 	if err == nil || !strings.Contains(err.Error(), "kernel-surface policy cannot be enforced") {
@@ -161,25 +169,8 @@ func TestContainerLaunch_KernelSurfaceRefusalDeletesCreatedInstance(t *testing.T
 func TestContainerLaunch_StartFailureKeepsCreatedInstance(t *testing.T) {
 	const name = "coi-kslaunch-startfail-1"
 	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls")
-	script := `#!/bin/sh
-d=` + dir + `
-echo "$*" >> ` + logPath + `
-case "$*" in
-  *"init "*` + name + `*) touch "$d/created" ;;
-  *" start "*` + name + `*) echo "Error: start failed" >&2; exit 1 ;;
-  *"config show "*` + name + `*) printf 'config: {}\ndevices: {}\n' ;;
-  *"list "*"--columns=ns"*) [ -f "$d/created" ] && echo "` + name + `,STOPPED" ;;
-  *"list "*"--columns=n"*) [ -f "$d/created" ] && echo "` + name + `" ;;
-  *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
-esac
-exit 0
-`
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	startFail := `  *" start "*` + name + `*) echo "Error: start failed" >&2; exit 1 ;;` + "\n"
+	logPath := fakeLaunchCreatesIncus(t, name, "", startFail, false, false)
 
 	err := executeArgs(t, "container", "launch", "coi-default", name)
 	if err == nil {
@@ -196,24 +187,7 @@ exit 0
 func TestContainerLaunch_ExistingNameNotDeletedOnFailure(t *testing.T) {
 	const name = "coi-kslaunch-exist-1"
 	setupProfilesHome(t, nil, kernelSurfaceUserConfig)
-	// The name exists before init (list reports it) and init is refused.
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls")
-	script := `#!/bin/sh
-echo "$*" >> ` + logPath + `
-case "$*" in
-  *"init "*` + name + `*) echo "Error: The instance already exists" >&2; exit 1 ;;
-  *"config show "*` + name + `*) printf 'config: {}\ndevices: {}\n' ;;
-  *"list "*"--columns=ns"*) echo "` + name + `,STOPPED" ;;
-  *"list "*"--columns=n"*) echo "` + name + `" ;;
-  *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
-esac
-exit 0
-`
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logPath := fakeLaunchCreatesIncus(t, name, "", "", true, true)
 
 	err := executeArgs(t, "container", "launch", "coi-default", name)
 	if err == nil {
