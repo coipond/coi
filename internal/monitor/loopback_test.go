@@ -200,6 +200,7 @@ func TestIsLoopbackPython(t *testing.T) {
 		{probe(`urlopen("http://localhost:3000/health")`), true},
 		{probe(`urlopen("http://localhost/")`), true},
 		{probe(`urlopen("http://[::1]:3000/health")`), true},
+		{probe(`urlopen("http://127.0.0.1:/x")`), true},
 		{probe(`urlopen("http://127.0.0.1:8000/api", timeout=5)`), true},
 		{socket(`("http://localhost:3000/x",1)`), true},
 		{socket(`("http://localhost/x",1)`), true},
@@ -248,9 +249,57 @@ func TestIsLoopbackPython(t *testing.T) {
 		{probe(`print("a:b")`), false},
 		{probe(`print("1.0")`), false},
 		{probe(`print("...")`), false},
-		{probe(`print("")`), false},
+		// An empty string is an address only where an address is expected:
+		// `print("")` prints nothing, `bind(("", 8000))` listens everywhere.
+		{probe(`print("")`), true},
+		{probe(`print(1, end="")`), true},
+		// A literal that opens a tuple names an address whatever it holds, and a
+		// tuple is a `(` that is not calling something: the same literal after a
+		// call name is a printed argument, and `sendto`'s first argument is the
+		// data, not the address.
+		{probe(`s.sendto("hello".encode(),("127.0.0.1",8125))`), true},
+		{probe(`s.sendto(b"x",("127.0.0.1",8125))`), true},
+		{probe(`s.sendto("hello".encode(),("evil.sh",53))`), false},
+		{probe(`a=("127.0.0.1",8000); r.connect(a)`), true},
+		{probe(`a=("attacker",4444); r.connect(a)`), false},
+		{probe(`r.connect((b"attacker",4444))`), false},
+		{probe(`r.connect(("127.0.0.1:8000", 1))`), true},
+		{probe(`s.bind(("127.0.0.1",80))`), true},
+		{probe(`s.bind(("attacker",80))`), false},
+		// A parenthesised value is not a tuple until a comma makes one, so a
+		// printed file name stays a file name.
+		{probe(`print(("evil.sh"))`), true},
+		// A literal right after the `(` of a socket call is an address too, and
+		// each of these calls is read on its own name.
+		{probe(`s.connect_ex("evil.sh:4444")`), false},
+		{probe(`s.bind("evil.sh:8000")`), false},
+		{probe(`socket.create_connection("evil.sh:8000")`), false},
+		{probe(`socket.create_server("attacker",8000)`), false},
+		// The value of `host=` or `address=`, and the first argument of a call
+		// that takes a bare host, name an address too.
+		{probe(`redis.Redis(host="127.0.0.1",port=6379)`), true},
+		{probe(`redis.Redis(host="attacker",port=6379)`), false},
+		{probe(`socket.create_connection(address=("127.0.0.1",8000))`), true},
+		{probe(`socket.create_connection(address=("attacker",4444))`), false},
+		{probe(`s.connect(address="evil.sh:4444")`), false},
+		{probe(`http.client.HTTPConnection("localhost",8000)`), true},
+		{probe(`http.client.HTTPConnection("attacker",4444)`), false},
+		{probe(`http.client.HTTPSConnection("attacker",443)`), false},
+		{probe(`asyncio.open_connection("attacker",4444)`), false},
+		{probe(`socket.getaddrinfo("127.0.0.1",8000)`), true},
+		{probe(`socket.getaddrinfo("attacker",8000)`), false},
+		{probe(`socket.gethostbyname("attacker")`), false},
+		// A URL gives its host: credentials come before it, and a colon with
+		// nothing after it is an empty port, not a label.
+		{probe(`urlopen("http://user@localhost/x")`), true},
+		{probe(`urlopen("http://127.0.0.1@evil.example.com/x")`), false},
+		{probe(`urlopen("http://localhost:80@evil.example.com/x")`), false},
+		{probe(`urlopen("http://evil.example.com:/x")`), false},
+		{probe(`urlopen("http://[::1]:3000/health")`), true},
+		{probe(`urlopen("http://127.0.0.1:/x")`), true},
 	} {
-		if got := isLoopbackPython(tc.cmd); got != tc.want {
+		// The scanner is given the line as the detector reads it: lower-cased.
+		if got := isLoopbackPython(strings.ToLower(tc.cmd)); got != tc.want {
 			t.Errorf("isLoopbackPython(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
 	}

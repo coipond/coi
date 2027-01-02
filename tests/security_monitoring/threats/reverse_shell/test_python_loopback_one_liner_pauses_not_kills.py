@@ -16,33 +16,33 @@ from support.monitoring import (
     wait_for_frozen,
 )
 
-# A Python one-liner that names a socket and shows only a loopback address: the
-# port probe an agent runs against its own dev server. It spells the socket with
-# create_connection rather than socket.socket, because the exec watcher reports
-# that keyword on its own and this test is about the process scan.
-LOOPBACK_PROBE = "python3 -c import socket; socket.create_connection(('127.0.0.1', 8000))"
-
 # What a shell puts in place of one single quote inside a single-quoted word.
 SPLICE = "'\"'\"'"
 
-# The wrapper an agent runs its commands through. It re-quotes the command it
-# evals, so the address reaches the monitor behind a splice, and the wrapper is a
-# process of its own in the same poll: it has to read as loopback too, or pausing
-# the probe alone would not keep the container up.
+# How long the two processes below live. A paused process does not count down
+# while it is paused, so both are gone soon after the container runs again and
+# before the responder would alert for either of them a second time.
+LIFETIME = 12
+
+# The port probe an agent runs against its own dev server. It spells the socket
+# with create_connection rather than socket.socket, because the exec watcher
+# reports that keyword on its own and this test is about the process scan.
+LOOPBACK_PROBE = "python3 -c import socket; socket.create_connection(('127.0.0.1', 8000))"
+
+# The wrapper an agent runs its commands through, as its own command line reads:
+# shell code that carries a quoted empty string, then the command re-quoted for
+# the eval. The trailing sleep keeps the wrapper alive whether or not the probe
+# connects, because nothing listens on that port in a fresh container.
 AGENT_WRAPPER = (
-    "bash -c source /tmp/snap.sh 2>/dev/null || true && eval "
-    "'python3 -c \"import socket; socket.create_connection(("
+    "source /tmp/snap.sh 2>/dev/null || true; "
+    'case "$__cc_lib_rest" in ' + SPLICE + SPLICE + ") break;; esac; "
+    "eval 'python3 -c \"import socket, time; socket.create_connection(("
     + SPLICE
     + "127.0.0.1"
     + SPLICE
-    + ", 8000))\"' < /dev/null && pwd -P >| /tmp/cwd"
+    + f", 8000)); time.sleep({LIFETIME})\"' < /dev/null && pwd -P >| /tmp/cwd"
+    + f"; sleep {LIFETIME}"
 )
-
-# Both live 12s: long enough for the monitor to catch them, short enough that
-# they are gone before the responder would alert for them again — a paused
-# process does not count down while paused, so they end soon after the container
-# runs again.
-PROBE_SECONDS = 12
 
 
 def test_python_loopback_one_liner_pauses_not_kills(test_workspace, enable_monitoring, coi_binary):
@@ -50,8 +50,16 @@ def test_python_loopback_one_liner_pauses_not_kills(test_workspace, enable_monit
     killed, and `coi unfreeze` brings it back."""
     container_name, proc = start_shell(test_workspace, coi_binary, 81)
     try:
-        inject_faked_process(container_name, AGENT_WRAPPER, seconds=PROBE_SECONDS)
-        inject_faked_process(container_name, LOOPBACK_PROBE, seconds=PROBE_SECONDS)
+        # A real wrapper: the collector records its argv as `bash`, `-c`, and the
+        # payload as one word, which is the shape the scan has to read.
+        subprocess.Popen(
+            ["incus", "exec", container_name, "--", "bash", "-c", AGENT_WRAPPER],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        # The probe again as a renamed process, which is how a one-liner that
+        # already ran still shows in the poll.
+        inject_faked_process(container_name, LOOPBACK_PROBE, seconds=LIFETIME)
 
         if not wait_for_frozen(container_name):
             pytest.fail(
