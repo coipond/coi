@@ -271,7 +271,9 @@ func checkEnvAccess(command string) bool {
 const (
 	// ReverseShellClassStrong is the default: unambiguous reverse-shell
 	// indicators (nc -e, /dev/tcp/, socat EXEC:, fsockopen, an interactive
-	// shell, ...). Always CRITICAL — not affected by the one-liner knob.
+	// shell, ...). Always CRITICAL — not affected by the one-liner knob,
+	// except a Python one-liner that shows loopback addresses only (see
+	// ProcessThreat.PythonLoopback).
 	ReverseShellClassStrong = ""
 	// ReverseShellClassOneLiner is an interpreter one-liner invocation
 	// (python -c, python3 -c, perl -e, ruby -e, php -r). These fire ONLY when
@@ -441,6 +443,12 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 				Pattern:    p.pattern,
 				Indicators: p.indicators,
 				Class:      p.class,
+				// A process whose stdin or stdout is already a TCP socket carries
+				// evidence of its own, so the loopback level is not for it: the
+				// command line naming only this machine says nothing once a
+				// socket is open on the shell's own file descriptors.
+				PythonLoopback: !proc.StdioTCPSocket && scope.pythonCode &&
+					pythonPatterns[p.pattern] && isLoopbackPython(cmdLower),
 			})
 		}
 	}
@@ -471,6 +479,16 @@ var reverseShellNeedsNetwork = map[string]bool{
 var reverseShellNeedsSocat = map[string]bool{
 	"EXEC:":   true,
 	"SYSTEM:": true,
+}
+
+// pythonPatterns lists the reverse-shell patterns that name Python. A match on
+// one of them, on a command line that runs Python with an inline-code option,
+// is the one isLoopbackPython reads: `python -c` probing a local dev server is
+// the false alarm the loopback level is for.
+var pythonPatterns = map[string]bool{
+	"python -c":     true,
+	"python3 -c":    true,
+	"socket.socket": true,
 }
 
 // socatNetAddrRe matches a socat network address with a real endpoint — a
@@ -656,17 +674,34 @@ var sourceFileExts = map[string]bool{
 // containsRemoteHostPort reports whether cmdLower has a hostPortRe endpoint
 // that is neither loopback nor a file:line reference.
 func containsRemoteHostPort(cmdLower string) bool {
-	for _, m := range hostPortRe.FindAllString(cmdLower, -1) {
-		host := m[:strings.LastIndexByte(m, ':')]
-		if isLoopbackHost(host) {
-			continue
+	for _, host := range hostPortHosts(cmdLower) {
+		if !isLoopbackHost(host) {
+			return true
 		}
-		if dot := strings.LastIndexByte(host, '.'); dot >= 0 && sourceFileExts[host[dot+1:]] {
-			continue
-		}
-		return true
 	}
 	return false
+}
+
+// hostPortHosts returns the host of every hostPortRe endpoint in a command
+// line, leaving out the ones that are a file:line reference.
+func hostPortHosts(cmdLower string) []string {
+	var hosts []string
+	for _, m := range hostPortRe.FindAllString(cmdLower, -1) {
+		host := m[:strings.LastIndexByte(m, ':')]
+		if hostIsFileName(host) {
+			continue
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts
+}
+
+// hostIsFileName reports whether the host of an endpoint is a source or data
+// file given with a line number (compiler output, grep -n, a stack trace)
+// rather than a machine to reach.
+func hostIsFileName(host string) bool {
+	dot := strings.LastIndexByte(host, '.')
+	return dot >= 0 && sourceFileExts[host[dot+1:]]
 }
 
 // isLoopbackHost reports whether host names this machine. A connection there

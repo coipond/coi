@@ -188,3 +188,31 @@ func TestEscapeLeadingProgram(t *testing.T) {
 		}
 	}
 }
+
+// TestPythonCodeInQuotedWord covers the one question a quoted word is asked
+// when nothing before it already said Python runs: does this word run Python
+// code? Only a Python interpreter with its code option does, so a quoted
+// payload for another interpreter is not read as inline Python code.
+func TestPythonCodeInQuotedWord(t *testing.T) {
+	for _, tc := range []struct {
+		word string
+		want bool
+	}{
+		{`python3 -c "import socket"`, true},
+		{`python -c 'print(1)'`, true},
+		{`pypy -c "import socket"`, true},
+		{`/usr/bin/python3 -c "import socket"`, true},
+		{`python3 -W ignore -c "import socket"`, true},
+		{`python3 -m socket`, false},
+		{`python3 "import socket"`, false},
+		{`python3`, false},
+		{`perl -e "print socket.socket"`, false},
+		{`php -B "print socket.socket"`, false},
+		{`ruby -e "require socket"`, false},
+		{`grep -c socket file`, false},
+	} {
+		if got := pythonCodeInQuotedWord(tc.word); got != tc.want {
+			t.Errorf("pythonCodeInQuotedWord(%q) = %v, want %v", tc.word, got, tc.want)
+		}
+	}
+}
