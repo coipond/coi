@@ -615,20 +615,28 @@ func (s *SecurityConfig) IsReduceKernelSurfaceBaseEnabled() bool {
 	return s != nil && s.ReduceKernelSurface != nil && *s.ReduceKernelSurface
 }
 
+// pathMatchKey normalizes a workspace-relative config path for matching:
+// slash-normalized and cleaned, the form protected paths take at mount time,
+// so entries written with a trailing slash or a ./ prefix name the same path.
+func pathMatchKey(p string) string {
+	return filepath.ToSlash(filepath.Clean(p))
+}
+
 // GetEffectiveProtectedPaths returns the combined list of protected paths
 // (protected_paths + additional_protected_paths) minus any writable_paths
-// opt-outs. Matching is slash-normalized so config entries are platform-stable.
+// opt-outs. Entries on both sides are matched as cleaned, slash-normalized
+// paths, so a trailing slash or a ./ prefix never changes the match.
 func (s *SecurityConfig) GetEffectiveProtectedPaths() []string {
 	if s.DisableProtection {
 		return nil
 	}
 	writable := make(map[string]bool, len(s.WritablePaths))
 	for _, w := range s.WritablePaths {
-		writable[filepath.ToSlash(w)] = true
+		writable[pathMatchKey(w)] = true
 	}
 	paths := make([]string, 0, len(s.ProtectedPaths)+len(s.AdditionalProtectedPaths))
 	for _, p := range append(append([]string{}, s.ProtectedPaths...), s.AdditionalProtectedPaths...) {
-		if writable[filepath.ToSlash(p)] {
+		if writable[pathMatchKey(p)] {
 			continue
 		}
 		paths = append(paths, p)
@@ -637,14 +645,15 @@ func (s *SecurityConfig) GetEffectiveProtectedPaths() []string {
 }
 
 // IsWritablePath reports whether relPath was explicitly opted out of protection
-// via [security] writable_paths (a trusted-scope-only list). Separators are
-// normalized so an entry written with either slash style still matches. Callers
+// via [security] writable_paths (a trusted-scope-only list). Entries are
+// matched as cleaned, slash-normalized paths, so an entry written with either
+// slash style, a trailing slash or a ./ prefix still matches. Callers
 // that discover protected paths dynamically (e.g. per-worktree git configs that
 // GetEffectiveProtectedPaths cannot enumerate) use this to honor the same opt-out.
 func (s *SecurityConfig) IsWritablePath(relPath string) bool {
-	target := filepath.ToSlash(relPath)
+	target := pathMatchKey(relPath)
 	for _, w := range s.WritablePaths {
-		if filepath.ToSlash(w) == target {
+		if pathMatchKey(w) == target {
 			return true
 		}
 	}
