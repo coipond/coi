@@ -65,19 +65,34 @@ var containerLaunchCmd = &cobra.Command{
 		warnDockerHardeningConflict(app.cfg)
 		mgr := container.NewManager(name)
 		mgr.StartRetry = addressStartRetry(cmd.Context())
-		// preStart runs only after `incus init` created the instance, so a
-		// failure in it leaves exactly the instance coi just made: delete it
-		// rather than leave a stopped one that a later start boots uncapped.
+		// A name Incus already has fails at `incus init` and must not be deleted
+		// below: only an instance this call created is removed.
+		existedBefore, _ := mgr.Exists()
+		// preStart runs only after `incus init` created the instance and the
+		// launch's kernel-surface and privilege checks passed; it sets
+		// preStartDone when it succeeds, so a later failure is the container's
+		// start, not a refused setup.
+		preStartDone := false
 		preStartFailed := false
 		preStart := func() error {
 			if err := app.enableNICSecurityBeforeBoot(name); err != nil {
 				preStartFailed = true
 				return err
 			}
+			preStartDone = true
 			return nil
 		}
 		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
-			if preStartFailed {
+			// A step after `incus init` refused before the container started:
+			// the kernel-surface or privilege check inside the launch, or the NIC
+			// setup in preStart. Delete the instance this call created rather
+			// than leave a stopped one that a later start boots uncapped or
+			// unhardened, as `coi run` and `coi shell` do.
+			created := preStartFailed
+			if !created && !preStartDone && !existedBefore {
+				created, _ = mgr.Exists()
+			}
+			if created {
 				if delErr := mgr.Delete(true); delErr != nil {
 					return fmt.Errorf("failed to launch container: %w (and the created instance could not be deleted: %v)", err, delErr)
 				}
@@ -156,12 +171,23 @@ frozen, and nothing about it can be verified.`,
 			// refuse before touching anything, in every mode.
 			return fmt.Errorf("failed to read the status of container %s: %w", name, statusErr)
 		}
+		stopped := listed && container.StatusIsStopped(status)
+		// Fail closed before anything is changed: with a kernel-surface policy in
+		// effect, an attached Incus profile that turns a hardening key off cannot
+		// be overridden by an instance-local unset, so a stopped container whose
+		// effective surface is wider than the policy is refused rather than
+		// booted — the same check and message as the other start paths. A refused
+		// start leaves the container stopped and untouched.
+		if stopped {
+			if err := container.VerifyKernelSurfacePolicy(name, app.hardeningPolicy()); err != nil {
+				return err
+			}
+		}
 		running := statusErr != nil || listed && container.StatusIsRunning(status)
 		session.ResolveStartUIDMapping(name, running, disableShift, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)
 		})
 
-		stopped := listed && container.StatusIsStopped(status)
 		if err := app.reconcileNICBeforeStart(name, listed, stopped, statusErr); err != nil {
 			return err
 		}
