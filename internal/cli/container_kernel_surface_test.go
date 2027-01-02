@@ -386,25 +386,24 @@ func TestContainerLaunch_DeleteFailureIsReported(t *testing.T) {
 	}
 }
 
-// A name another process created between the pre-launch list and `incus init`
-// is not this call's to delete: init fails with "already exists", so the
-// launch never claims it and never deletes it — even though a later list would
-// find it running.
-func TestContainerLaunch_ExistingNameWithFailingFirstListNotDeleted(t *testing.T) {
-	const name = "coi-kslaunch-listfail-1"
+// A name another process already has is not this call's to delete. `incus init`
+// is the creation: a taken name fails it with "already exists", so
+// InitSucceeded stays false and the launch deletes nothing — even a running
+// container. The launch decides from init success, never from `incus list`.
+func TestContainerLaunch_ExistingRunningNameNotDeleted(t *testing.T) {
+	const name = "coi-kslaunch-running-1"
 	setupProfilesHome(t, nil, kernelSurfaceUserConfig)
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "calls")
-	// The first `incus list` fails (as a daemon hiccup); `incus init` then fails
-	// because the name already exists; a later list finds it running. The
-	// launch must not delete a container it did not create, so it must not
-	// guess from list.
+	// The name is reported as running and `incus init` fails because it already
+	// exists: a container this call did not create. The launch must not delete
+	// it, and it never consults `incus list` to decide.
 	script := `#!/bin/sh
 d=` + dir + `
 echo "$*" >> ` + logPath + `
 case "$*" in
   *"init "*` + name + `*) echo "Error: This instances entry already exists" >&2; exit 1 ;;
-  *"list "*) if [ ! -f "$d/listed" ]; then touch "$d/listed"; echo "Error: daemon busy" >&2; exit 1; fi; echo "` + name + `,RUNNING" ;;
+  *"list "*) echo "` + name + `,RUNNING" ;;
   *"config show "*` + name + `*) printf 'config: {}\ndevices: {}\n' ;;
   *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
 esac

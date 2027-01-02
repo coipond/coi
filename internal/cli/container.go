@@ -79,14 +79,15 @@ var containerLaunchCmd = &cobra.Command{
 		}
 		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
 			// Delete only an instance this call created: mgr.InitSucceeded is set
-			// when `incus init` succeeded, so a name Incus already had (init failed
-			// with "already exists") or one a concurrent process created between the
-			// list and init is left alone, running or not. A step after init that
-			// refused before the container started — the kernel-surface or privilege
-			// check inside the launch, or the NIC setup in preStart — leaves a stopped
-			// corpse a later start would boot uncapped or unhardened, so it is
-			// deleted, as `coi run` and `coi shell` do. A failed start (preStartDone)
-			// keeps the container for the caller to retry.
+			// when `incus init` succeeded. `incus init` is the creation — a name
+			// anyone else already took fails it with "already exists", so that
+			// container is left alone, running or not, and the launch never consults
+			// `incus list` to decide. A step after init that refused before the
+			// container started — the kernel-surface or privilege check inside the
+			// launch, or the NIC setup in preStart — leaves a stopped corpse a later
+			// start would boot uncapped or unhardened, so it is deleted, as `coi run`
+			// and `coi shell` do. A failed start (preStartDone) keeps the container
+			// for the caller to retry.
 			if mgr.InitSucceeded && !preStartDone {
 				if delErr := mgr.Delete(true); delErr != nil {
 					return fmt.Errorf("failed to launch container: %w (and the created instance could not be deleted: %v)", err, delErr)
@@ -421,12 +422,12 @@ func (a *App) enableNICSecurityBeforeBoot(name string) error {
 //     server's list (a remote-qualified or missing name), cannot be shown to be
 //     stopped, so it is refused — the same fail-closed rule
 //     reconcileNICBeforeStart applies to a configured egress cap;
-//   - a stopped COI container is converged to the policy the way `coi shell`
+//   - a stopped Coi container is converged to the policy the way `coi shell`
 //     and `coi run` do (ReconcileKernelSurfacePolicy): one created under a
 //     different policy carries stale instance-local keys a policy change must
 //     rewrite before boot. A profile-pinned key no write can override is
 //     refused first, so a refused start leaves the container untouched;
-//   - a stopped NON-coi container is never written to: only a key a profile
+//   - a stopped non-Coi container is never written to: only a key a profile
 //     supplies is refused, because the container's own config is its owner's,
 //     not Coi's policy to enforce.
 //
