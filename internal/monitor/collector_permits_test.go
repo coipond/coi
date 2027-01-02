@@ -15,7 +15,8 @@ import (
 
 // slowNftSudo puts a `sudo` on PATH that answers
 // `nft -j list chain ip coi forward` with chain once release is called (at the
-// latest when the test ends), and fails every other call.
+// latest when the test ends), reports the input chain as missing, and fails
+// every other call.
 func slowNftSudo(t *testing.T, chain string) (release func()) {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,6 +29,7 @@ func slowNftSudo(t *testing.T, chain string) (release func()) {
 while [ ! -e %q ]; do sleep 0.01; done
 case "$*" in
 "-n nft -j list chain ip coi forward") cat %q ;;
+"-n nft -j list chain ip coi input") echo "No such file or directory (cannot find specified path)" >&2; exit 1 ;;
 *) exit 1 ;;
 esac
 `, gate, chainPath)

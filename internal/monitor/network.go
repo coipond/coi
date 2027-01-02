@@ -24,7 +24,7 @@ import (
 // reads fail, it falls back to host /proc/net/tcp[6] filtered by containerIP
 // (best-effort; requires a non-empty containerIP to avoid returning all host
 // connections).
-func collectNetworkStats(ctx context.Context, containerName, containerIP string, scan *containerScan, mode config.NetworkMode, allowedCIDRs []string, permitted, portPermitted PermittedDestinationFunc, gateway func() string) (NetworkStats, error) {
+func collectNetworkStats(ctx context.Context, containerName, containerIP string, scan *containerScan, mode config.NetworkMode, allowedCIDRs []string, permitted PermittedDestinationFunc, portPermitted ExplicitPortPermitFunc, gateway func() string) (NetworkStats, error) {
 	connections, pid, err := parseConnections(ctx, containerName, containerIP, scan)
 	if err != nil {
 		return NetworkStats{}, err
@@ -467,7 +467,7 @@ const reasonNotInAllowlist = "IP not in network allowlist"
 // (see network.ExplicitPortPermits); only it exempts a suspicious port.
 // gateway (may be nil) returns the container's bridge gateway, asked only for a
 // DNS or DHCP port outside open mode.
-func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []string, permitted, portPermitted PermittedDestinationFunc, gateway func() string) string {
+func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []string, permitted PermittedDestinationFunc, portPermitted ExplicitPortPermitFunc, gateway func() string) string {
 	// Skip local connections (LISTEN state or localhost)
 	if conn.State == "LISTEN" {
 		return ""
@@ -494,8 +494,12 @@ func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []st
 	// service, or the container's own address) is neither a private-network leak
 	// nor an allowlist violation. The match is port-aware, so a probe of another
 	// port on that host still counts. Only asked once a check would otherwise
-	// fire.
-	firewallPermits := func() bool { return permitted != nil && permitted(conn.Protocol, remoteIP, port) }
+	// fire. A TCP connection past its handshake got through the firewall, so it
+	// says so: an inbound connection (the host reaching a service in the
+	// container) has the host as its remote address and was accepted there.
+	firewallPermits := func() bool {
+		return permitted != nil && permitted(conn.Protocol, remoteIP, port, tcpPastHandshake(conn))
+	}
 
 	// The firewall blocks private destinations in every mode except open, which
 	// allows LAN traffic.
@@ -525,10 +529,16 @@ func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []st
 // (permitted's verdict). No verdict (permitted nil) is not a rejection, nor is
 // a TCP socket past SYN_SENT: its handshake got through the firewall.
 func firewallRejects(conn Connection, permitted PermittedDestinationFunc) bool {
-	if permitted == nil || (strings.HasPrefix(conn.Protocol, "tcp") && conn.State != "SYN_SENT") {
+	if permitted == nil || tcpPastHandshake(conn) {
 		return false
 	}
-	return !permitted(conn.Protocol, extractIP(conn.RemoteAddr), extractPort(conn.RemoteAddr))
+	return !permitted(conn.Protocol, extractIP(conn.RemoteAddr), extractPort(conn.RemoteAddr), false)
+}
+
+// tcpPastHandshake reports whether conn is a TCP connection past SYN_SENT:
+// its handshake completed, so the firewall accepted it.
+func tcpPastHandshake(conn Connection) bool {
+	return strings.HasPrefix(conn.Protocol, "tcp") && conn.State != "SYN_SENT"
 }
 
 // extractIP extracts IP address from "IP:port" string

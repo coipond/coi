@@ -1,6 +1,10 @@
 package monitor
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // isLoopbackSocat exempts only a socat that carries exactly two recognized
 // addresses with at least one TCP or UDP address among them, every host a
@@ -161,6 +165,188 @@ func TestLoopbackExemptionScenarios(t *testing.T) {
 	} {
 		if got := len(DetectReverseShells([]Process{argvProcess(tc.argv[0], tc.argv...)})); got != tc.want {
 			t.Errorf("%s: got %d alerts, want %d (%q)", tc.id, got, tc.want, tc.argv)
+		}
+	}
+}
+
+// isLoopbackPython reads the addresses a Python one-liner shows: a literal in
+// an address position (the one that opens a socket tuple, the value of `host=`
+// or `address=`, the first argument of a call that takes a host), the host of a
+// URL with or without a port, a host:port endpoint anywhere in the line, and a
+// literal that reads as host bytes. Every one of them must be a literal
+// loopback host, so a remote name or IP in one of those forms, a wildcard bind
+// (0.0.0.0, ::, an empty host), an address that does not read as a host, and
+// showing no address at all all answer false. A bare word outside an address
+// position is not read: it cannot be told from a printed label.
+func TestIsLoopbackPython(t *testing.T) {
+	socket := func(addr string) string {
+		return `python3 -c import socket; s=socket.socket(); s.connect(` + addr + `)`
+	}
+	probe := func(rest string) string {
+		return `python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); ` + rest
+	}
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{socket(`("127.0.0.1",8000)`), true},
+		{socket(`('localhost', 8000)`), true},
+		{socket(`("::1",8000)`), true},
+		{socket(`("[::1]",8000)`), true},
+		{socket(`("127.1",5432)`), true},
+		{socket(`("127.0.0.1:8000")`), true},
+		{`python3 -c import socket; print(socket.socket().connect_ex(("localhost",3000))) # 127.0.0.1:3000`, true},
+		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); t.connect(("localhost",5432))`, true},
+		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); open("config.json")`, true},
+		// A URL shows a host with or without a port, and localhost and ::1 need
+		// no dot to be read as one.
+		{probe(`urlopen("http://localhost:3000/health")`), true},
+		{probe(`urlopen("http://localhost/")`), true},
+		{probe(`urlopen("http://[::1]:3000/health")`), true},
+		{probe(`urlopen("http://127.0.0.1:/x")`), true},
+		{probe(`urlopen("http://127.0.0.1:8000/api", timeout=5)`), true},
+		{socket(`("http://localhost:3000/x",1)`), true},
+		{socket(`("http://localhost/x",1)`), true},
+		// A literal that labels a value or names a file is no address, so it
+		// does not hide the loopback one next to it.
+		{probe(`print("open:", s)`), true},
+		{probe(`print("ok", 1)`), true},
+		{probe(`print("README.md:", 12)`), true},
+		{probe(`print("README.md:12")`), true},
+		{probe(`print("".join(["127.0.0.1","8000"]))`), true},
+		// A host the code keeps in a variable is still the host it shows.
+		{`python3 -c import socket; s=socket.socket(); h="localhost"; s.connect((h,8000))`, true},
+		{socket(`("10.0.0.1",4444)`), false},
+		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); r.connect(("evil.example.com",4444))`, false},
+		{`python3 -c import socket; s=socket.socket()`, false},
+		{socket(`(h,p)`), false},
+		{socket(`(os.environ["rhost"],4444)`), false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("0.0.0.0",31337))`, false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("::",8000))`, false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("",8000))`, false},
+		{`python3 -c import socket; s=socket.socket(); s.bind(("",8000)); s.connect(("127.0.0.1",8000))`, false},
+		{socket(`f(port=80,host="")`), false},
+		{socket(`("127.0.0.1.evil.com",1)`), false},
+		{socket(`("localhost.example.com",1)`), false},
+		{socket(`("127.0.0.256",1)`), false},
+		{socket(`("evil.com:4444")`), false},
+		// In an address position a remote host is read whatever it looks like:
+		// a name without a dot, a name whose last label is a source extension,
+		// a decimal address, an IPv6 zone, a name no pattern calls host bytes.
+		{probe(`urlopen("http://evil.example.com/x")`), false},
+		{probe(`urlopen('https://10.0.0.5/x')`), false},
+		{probe(`urlopen("http://127.0.0.1:8000/"); urlopen("https://example.com/")`), false},
+		{socket(`("attacker",4444)`), false},
+		{socket(`("db",5432)`), false},
+		{probe(`socket.create_connection(("db",5432))`), false},
+		{probe(`r.connect_ex(("db",5432))`), false},
+		{socket(`("evil.sh",4444)`), false},
+		{socket(`("docs.rs",443)`), false},
+		{socket(`("167772161",4444)`), false},
+		{socket(`("fe80::1%eth0",4444)`), false},
+		{socket(`("évil.com",4444)`), false},
+		{socket(`("<broadcast>",80)`), false},
+		{probe(`r.connect("evil.sh:4444")`), false},
+		{probe(`print("see 10.0.0.9:4444")`), false},
+		// A bare word outside an address position is not read as a host: it
+		// cannot be told from a printed label. A line whose only address is one
+		// of these shows no address and keeps CRITICAL; next to a loopback one
+		// it reads as this machine only, which is the rest this check makes.
+		{probe(`smtplib.SMTP("attacker",25)`), true},
+		{probe(`ftplib.FTP("attacker")`), true},
+		{probe(`socket.gethostbyname_ex("attacker")`), true},
+		{probe(`r.connect(("""attacker""",4444))`), true},
+		{probe(`{"host":"attacker"}`), true},
+		// An unclear literal is no proof of a loopback address either.
+		{probe(`print("a:b")`), false},
+		{probe(`print("1.0")`), false},
+		{probe(`print("...")`), false},
+		// An empty string is an address only where an address is expected:
+		// `print("")` prints nothing, `bind(("", 8000))` listens everywhere.
+		{probe(`print("")`), true},
+		{probe(`print(1, end="")`), true},
+		// A literal that opens a tuple names an address whatever it holds, and a
+		// tuple is a `(` that is not calling something: the same literal after a
+		// call name is a printed argument, and `sendto`'s first argument is the
+		// data, not the address.
+		{probe(`s.sendto("hello".encode(),("127.0.0.1",8125))`), true},
+		{probe(`s.sendto(b"x",("127.0.0.1",8125))`), true},
+		{probe(`s.sendto("hello".encode(),("evil.sh",53))`), false},
+		{probe(`a=("127.0.0.1",8000); r.connect(a)`), true},
+		{probe(`a=("attacker",4444); r.connect(a)`), false},
+		{probe(`r.connect((b"attacker",4444))`), false},
+		{probe(`r.connect(("127.0.0.1:8000", 1))`), true},
+		{probe(`s.bind(("127.0.0.1",80))`), true},
+		{probe(`s.bind(("attacker",80))`), false},
+		// A Unix socket address crosses no network: a literal that starts where
+		// a path starts names no host, in a call or in a tuple.
+		{probe(`s.connect("/tmp/x.sock")`), true},
+		{probe(`s.bind("/tmp/s.sock")`), true},
+		{probe(`s.bind(("/tmp/s.sock",1))`), true},
+		// A parenthesised value is not a tuple until a comma makes one, so a
+		// printed file name stays a file name.
+		{probe(`print(("evil.sh"))`), true},
+		// A literal right after the `(` of a socket call is an address too, and
+		// each of these calls is read on its own name.
+		{probe(`s.connect_ex("evil.sh:4444")`), false},
+		{probe(`s.bind("evil.sh:8000")`), false},
+		{probe(`socket.create_connection("evil.sh:8000")`), false},
+		{probe(`socket.create_server("attacker",8000)`), false},
+		// The value of `host=` or `address=`, and the first argument of a call
+		// that takes a bare host, name an address too.
+		{probe(`redis.Redis(host="127.0.0.1",port=6379)`), true},
+		{probe(`redis.Redis(host="attacker",port=6379)`), false},
+		{probe(`socket.create_connection(address=("127.0.0.1",8000))`), true},
+		{probe(`socket.create_connection(address=("attacker",4444))`), false},
+		{probe(`s.connect(address="evil.sh:4444")`), false},
+		{probe(`http.client.HTTPConnection("localhost",8000)`), true},
+		{probe(`http.client.HTTPConnection("attacker",4444)`), false},
+		{probe(`http.client.HTTPSConnection("attacker",443)`), false},
+		{probe(`asyncio.open_connection("attacker",4444)`), false},
+		{probe(`socket.getaddrinfo("127.0.0.1",8000)`), true},
+		{probe(`socket.getaddrinfo("attacker",8000)`), false},
+		{probe(`socket.gethostbyname("attacker")`), false},
+		// A URL gives its host: credentials come before it, and a colon with
+		// nothing after it is an empty port, not a label.
+		{probe(`urlopen("http://user@localhost/x")`), true},
+		{probe(`urlopen("http://127.0.0.1@evil.example.com/x")`), false},
+		{probe(`urlopen("http://localhost:80@evil.example.com/x")`), false},
+		{probe(`urlopen("http://evil.example.com:/x")`), false},
+		{probe(`urlopen("http://[::1]:3000/health")`), true},
+		{probe(`urlopen("http://127.0.0.1:/x")`), true},
+	} {
+		// The scanner is given the line as the detector reads it: lower-cased.
+		if got := isLoopbackPython(strings.ToLower(tc.cmd)); got != tc.want {
+			t.Errorf("isLoopbackPython(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+// isLoopbackPython reads the addresses through the quoting a wrapper puts on
+// them: an agent's shell re-quotes the command it evals, and a reader that only
+// saw the raw bytes would find a wildcard bind where the address is.
+func TestIsLoopbackPythonQuoted(t *testing.T) {
+	const inner = `python3 -c "import socket; s=socket.socket(); print(s.connect_ex(%s127.0.0.1%s,8000))"`
+	for _, tc := range []struct {
+		id  string
+		cmd string
+	}{
+		{"double quotes", fmt.Sprintf(inner, `"`, `"`)},
+		{"single quotes", fmt.Sprintf(inner, `'`, `'`)},
+		{"escaped double quotes", fmt.Sprintf(inner, `\"`, `\"`)},
+		{"escaped single quotes", fmt.Sprintf(inner, `\'`, `\'`)},
+		{"shell single-quote splice", fmt.Sprintf(inner, `'"'"'`, `'"'"'`)},
+		{"shell backslash splice", fmt.Sprintf(inner, `'\''`, `'\''`)},
+	} {
+		for _, wrap := range []string{
+			`bash -c %s`,
+			`bash -c eval %s`,
+			`bash -c source /tmp/snap.sh 2>/dev/null || true && eval %s < /dev/null && pwd -P >| /tmp/cwd`,
+		} {
+			cmd := strings.ToLower(fmt.Sprintf(wrap, tc.cmd))
+			if !isLoopbackPython(cmd) {
+				t.Errorf("%s inside %s: isLoopbackPython = false, want true", tc.id, wrap)
+			}
 		}
 	}
 }

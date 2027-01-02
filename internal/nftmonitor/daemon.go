@@ -10,9 +10,9 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"uuid"
 
 	"github.com/coipond/coi/internal/monitor"
-	"github.com/google/uuid"
 )
 
 // Daemon orchestrates nftables-based network monitoring

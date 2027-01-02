@@ -604,9 +604,13 @@ def start_shell(test_workspace, coi_binary, slot, extra_args=()):
     return container_name, proc
 
 
-def inject_faked_process(container_name, wrapped):
+def inject_faked_process(container_name, wrapped, seconds=30):
     """Spawn a long-lived process inside the container whose argv[0] is exactly
-    `wrapped`, so the host-side monitor reads it from /proc/<pid>/cmdline."""
+    `wrapped`, so the host-side monitor reads it from /proc/<pid>/cmdline.
+
+    `seconds` is how long it lives: a test that resumes the container wants it
+    gone before the monitor looks again, because a frozen process does not
+    count down while it is paused."""
     subprocess.Popen(
         [
             "incus",
@@ -615,7 +619,7 @@ def inject_faked_process(container_name, wrapped):
             "--",
             "bash",
             "-c",
-            f"exec -a {json.dumps(wrapped)} sleep 30",
+            f"exec -a {json.dumps(wrapped)} sleep {seconds}",
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

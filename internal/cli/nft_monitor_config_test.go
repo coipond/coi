@@ -33,3 +33,29 @@ func TestNFTMonitorConfig_AuditLogRetention(t *testing.T) {
 		t.Errorf("AuditLogRetentionDays %d, want 7", got.AuditLogRetentionDays)
 	}
 }
+
+// The nft monitor sees packet attempts, never a socket past its handshake:
+// the permit check it gets answers established=false.
+func TestNFTMonitorConfig_PermitsAnswerNotEstablished(t *testing.T) {
+	asked := []bool{}
+	permitted := func(_, _ string, _ int, established bool) bool {
+		asked = append(asked, established)
+		return true
+	}
+	got := nftMonitorConfig(config.GetDefaultConfig(), "c1", "10.0.0.2", "10.0.0.1", "/tmp/c1-nft.jsonl", nil, permitted, nil, nil)
+	if got.PermittedDestination == nil || !got.PermittedDestination("tcp", "10.47.0.1", 59322) {
+		t.Fatal("the nft monitor must get the permit check")
+	}
+	if len(asked) != 1 || asked[0] {
+		t.Errorf("the nft permit check passed established=%v, want [false]", asked)
+	}
+}
+
+// Without a permit check (open mode, no IP) the nft monitor gets none: a
+// wrapped nil would panic on the first packet instead of meaning "no verdict".
+func TestNFTMonitorConfig_NoPermitsStaysNil(t *testing.T) {
+	got := nftMonitorConfig(config.GetDefaultConfig(), "c1", "10.0.0.2", "10.0.0.1", "/tmp/c1-nft.jsonl", nil, nil, nil, nil)
+	if got.PermittedDestination != nil {
+		t.Error("want no permit check, got one")
+	}
+}

@@ -164,7 +164,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           check-latest: true
           cache: true
 
@@ -685,7 +685,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           df -h /
 
-      - name: Build Coi binary (on the runner; go.mod needs Go 1.26)
+      - name: Build Coi binary (on the runner; go.mod needs Go 1.27)
         run: |
           # The guest is the same distro/arch (Ubuntu 24.04 amd64), so the binary
           # runs there as-is. setcap happens in the guest on a native-fs copy —
