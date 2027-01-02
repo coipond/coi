@@ -32,6 +32,7 @@ def test_hardened_profile_hardened_settings(coi_binary):
     expected = [
         'mode = "allowlist"',  # no exfil path
         '"rubygems.org"',  # default allowlist: package hosts
+        '"release-assets.githubusercontent.com"',  # default allowlist: GitHub release downloads
         '"api.anthropic.com"',  # default allowlist: the configured tool's API
         "persistent = false",  # ephemeral
         "forward_agent = false",  # never forward host SSH agent

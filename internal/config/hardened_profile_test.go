@@ -118,6 +118,23 @@ func TestHardenedProfile_AllowedDomains(t *testing.T) {
 	}
 }
 
+// The GitHub hosts are pinned as literals: a release download redirects to
+// release-assets.githubusercontent.com, so a host dropped from the list
+// silently blocks every install from a GitHub release.
+func TestHardenedProfile_AllowedDomainsPinsGitHubHosts(t *testing.T) {
+	for _, want := range []string{
+		"github.com",
+		"codeload.github.com",
+		"objects.githubusercontent.com",
+		"release-assets.githubusercontent.com",
+		"raw.githubusercontent.com",
+	} {
+		if !slices.Contains(HardenedProfileAllowedDomains, want) {
+			t.Errorf("HardenedProfileAllowedDomains is missing %q", want)
+		}
+	}
+}
+
 func TestIsBuiltinProfile(t *testing.T) {
 	for _, name := range []string{"default", "hardened"} {
 		if !IsBuiltinProfile(name) {
