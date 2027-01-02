@@ -65,30 +65,29 @@ var containerLaunchCmd = &cobra.Command{
 		warnDockerHardeningConflict(app.cfg)
 		mgr := container.NewManager(name)
 		mgr.StartRetry = addressStartRetry(cmd.Context())
-		// preStart runs only after `incus init` created the instance and the
-		// launch's kernel-surface and privilege checks passed; it sets
-		// preStartDone when it succeeds, so a later failure is the container's
-		// start, not a refused setup.
-		preStartDone := false
+		// The manager records the two facts the delete below needs, always
+		// about the last creation: mgr.InitSucceeded is set when `incus init`
+		// created the instance, and mgr.PreStartDone when that creation's
+		// checks and this hook cleared, so a later failure is the container's
+		// own start, not a refused setup. An ephemeral start that recreates
+		// the container resets both, so the delete judges the container that
+		// exists now, not the first creation.
 		preStart := func() error {
-			if err := app.enableNICSecurityBeforeBoot(name); err != nil {
-				return err
-			}
-			preStartDone = true
-			return nil
+			return app.enableNICSecurityBeforeBoot(name)
 		}
 		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
-			// Delete only an instance this call created: mgr.InitSucceeded is set
-			// when `incus init` succeeded. `incus init` is the creation — a name
-			// anyone else already took fails it with "already exists", so that
-			// container is left alone, running or not, and the launch never consults
-			// `incus list` to decide. A step after init that refused before the
-			// container started — the kernel-surface or privilege check inside the
-			// launch, or the NIC setup in preStart — leaves a stopped corpse a later
-			// start would boot uncapped or unhardened, so it is deleted, as `coi run`
-			// and `coi shell` do. A failed start (preStartDone) keeps the container
-			// for the caller to retry.
-			if mgr.InitSucceeded && !preStartDone {
+			// Delete only an instance this call created: mgr.InitSucceeded is
+			// set when `incus init` succeeded. `incus init` is the creation —
+			// a name anyone else already took fails it with "already exists",
+			// so that container is left alone, running or not, and the launch
+			// never consults `incus list` to decide. A step after init that
+			// refused before the container started — the kernel-surface or
+			// privilege check inside the launch, or the NIC setup in preStart
+			// — leaves a stopped corpse a later start would boot uncapped or
+			// unhardened, so it is deleted, as `coi run` and `coi shell` do. A
+			// failed start (mgr.PreStartDone) keeps the container for the
+			// caller to retry.
+			if mgr.InitSucceeded && !mgr.PreStartDone {
 				if delErr := mgr.Delete(true); delErr != nil {
 					return fmt.Errorf("failed to launch container: %w (and the created instance could not be deleted: %v)", err, delErr)
 				}
@@ -171,10 +170,10 @@ than the policy allows is refused, unchanged.`,
 			return fmt.Errorf("failed to read the status of container %s: %w", name, statusErr)
 		}
 		stopped := listed && container.StatusIsStopped(status)
-		// Fail closed before anything is changed: with a kernel-surface policy in
-		// effect, a stopped container is converged to it and a profile that defeats
-		// it is refused, the same rule the launch and restart paths apply. A refused
-		// start leaves the container stopped and untouched.
+		// Fail closed before the container boots: with a kernel-surface policy
+		// in effect, a stopped container is converged to it and a profile that
+		// defeats it is refused, the same rule the launch and restart paths
+		// apply. A refused start leaves the container stopped and unchanged.
 		if err := app.enforceKernelSurfaceBeforeStart(name, listed, stopped, statusErr); err != nil {
 			return err
 		}
@@ -413,20 +412,25 @@ func (a *App) enableNICSecurityBeforeBoot(name string) error {
 }
 
 // enforceKernelSurfaceBeforeStart is `coi container start`'s kernel-surface
-// gate, run before anything about the container is changed. It is the same rule
-// the launch and restart paths already apply, adapted to a command that starts
-// an arbitrary container:
+// gate, run before the container boots and before any other change to it. It
+// is the same rule the launch and restart paths already apply, adapted to a
+// command that starts an arbitrary container:
 //
 //   - the default (docker-on) policy has nothing to enforce, so it is free;
 //   - a container whose state Incus will not report, or that is not in this
-//     server's list (a remote-qualified or missing name), cannot be shown to be
-//     stopped, so it is refused — the same fail-closed rule
-//     reconcileNICBeforeStart applies to a configured egress cap;
+//     server's list, cannot be shown to be stopped, so it is refused — the
+//     same fail-closed rule reconcileNICBeforeStart applies to a configured
+//     egress cap. The refusal keeps the state read's own cause and exit code
+//     (Incus down exits 3, a missing local container 4); a remote-qualified
+//     name is refused as one no local check can reach;
 //   - a stopped Coi container is converged to the policy the way `coi shell`
 //     and `coi run` do (ReconcileKernelSurfacePolicy): one created under a
 //     different policy carries stale instance-local keys a policy change must
-//     rewrite before boot. A profile-pinned key no write can override is
-//     refused first, so a refused start leaves the container untouched;
+//     rewrite before boot, and a rewrite is announced, never silent. The
+//     convergence verifies the EFFECTIVE config after writing; when that
+//     refuses — a profile supplies a value no instance-local write can
+//     override — the values read before the write are restored, so a refused
+//     start leaves the container as it was found;
 //   - a stopped non-Coi container is never written to: only a key a profile
 //     supplies is refused, because the container's own config is its owner's,
 //     not Coi's policy to enforce.
@@ -440,23 +444,43 @@ func (a *App) enforceKernelSurfaceBeforeStart(name string, listed, stopped bool,
 		return nil
 	}
 	if statusErr != nil {
-		return fmt.Errorf("cannot start container %s: its state cannot be read, so its kernel-surface policy cannot be verified before boot; refusing to start it unchecked", name)
+		return fmt.Errorf("cannot start container %s: its state cannot be read (%w), so its kernel-surface policy cannot be verified before boot; refusing to start it unchecked", name, statusErr)
 	}
 	if !listed {
-		return fmt.Errorf("cannot start container %s: it is not a local instance `incus list` finds (remote-qualified or missing), so its kernel-surface policy cannot be verified before boot; refusing to start it unchecked", name)
+		if strings.Contains(name, ":") {
+			return fmt.Errorf("cannot start container %s: it is a remote-qualified name, not a local instance `incus list` finds, so its kernel-surface policy cannot be verified before boot; refusing to start it unchecked", name)
+		}
+		return container.SentinelError(container.ErrContainerNotFound, fmt.Sprintf(
+			"cannot start container %s: it is not a local instance `incus list` finds, so its kernel-surface policy cannot be verified before boot; refusing to start it unchecked", name))
 	}
 	if !stopped {
 		return nil
 	}
 	if isCoiContainerName(name) {
-		// Refuse a profile-pinned key before writing anything: a profile value
-		// survives the instance-local writes Reconcile makes, so there is nothing to
-		// converge when one defeats the policy.
-		if err := container.KernelSurfaceProfileDefeats(name, policy); err != nil {
+		// Convergence writes before it verifies, so keep the current values:
+		// when the verify step refuses — a profile supplies a value the
+		// instance-local writes cannot override — the write is undone and the
+		// container is left as it was found.
+		current, err := container.ReadKernelSurfaceConfig(name)
+		if err != nil {
 			return err
 		}
-		_, err := container.ReconcileKernelSurfacePolicy(name, policy)
-		return err
+		changed, err := container.ReconcileKernelSurfacePolicy(name, policy)
+		if err != nil {
+			if !changed {
+				return err
+			}
+			if restoreErr := container.RestoreKernelSurfaceConfig(name, current); restoreErr != nil {
+				return fmt.Errorf("%w (and the container's original kernel-surface settings could not be restored: %v)", err, restoreErr)
+			}
+			return err
+		}
+		if changed {
+			// Never silent: the rewrite also reset any manual `incus config
+			// set` hardening back to the policy (mirrors the restart paths).
+			fmt.Fprintln(os.Stderr, container.KernelSurfaceReconcileNotice)
+		}
+		return nil
 	}
 	return container.KernelSurfaceProfileDefeats(name, policy)
 }

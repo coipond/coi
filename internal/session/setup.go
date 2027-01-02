@@ -567,7 +567,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 		if changed {
 			// Never silent: this rewrite also resets any manual `incus config
 			// set` hardening (e.g. a hand-added syscall deny) back to policy.
-			opts.Logger("Reconciled docker/kernel-hardening settings to the current config (any manual security.nesting/syscalls overrides were reset)")
+			opts.Logger(container.KernelSurfaceReconcileNotice)
 		}
 		if err := ReconcileLimits(result.ContainerName, opts.IncusProject, opts.LimitsConfig, opts.Logger); err != nil {
 			return err

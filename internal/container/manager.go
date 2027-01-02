@@ -45,8 +45,14 @@ type Manager struct {
 	// InitSucceeded reports whether the last Launch's `incus init` created the
 	// container. It is false when init failed (e.g. the name already existed),
 	// so a caller deletes only an instance this call made — never a pre-existing
-	// or a concurrently-created one, running or not.
+	// or a concurrently-created one, running or not. An ephemeral launch that
+	// recreates its container describes only the last creation.
 	InitSucceeded bool
+	// PreStartDone reports whether the last Launch's creation cleared its
+	// checks and preStart hook: a later failure is then the container's own
+	// start, not a refused setup. Like InitSucceeded it describes the LAST
+	// creation — an ephemeral recreate resets it.
+	PreStartDone bool
 	// StartRetry, when set, runs a launched container's start (with its own
 	// fallbacks) through it — e.g. an address-pool retry. nil = one start.
 	StartRetry func(containerName string, start func(string) error) error
@@ -54,7 +60,7 @@ type Manager struct {
 
 // initOptions is what the Launch methods set at init.
 func (m *Manager) initOptions() initOptions {
-	return initOptions{config: m.InitConfig, preBoot: m.PreBootArgs, preBootApplied: &m.PreBootApplied, initSucceeded: &m.InitSucceeded, startRetry: m.StartRetry}
+	return initOptions{config: m.InitConfig, preBoot: m.PreBootArgs, preBootApplied: &m.PreBootApplied, initSucceeded: &m.InitSucceeded, preStartDone: &m.PreStartDone, startRetry: m.StartRetry}
 }
 
 // ExitError represents a command that ran but exited with non-zero status

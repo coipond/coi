@@ -984,11 +984,20 @@ type initOptions struct {
 	// before preStart runs, so preStart sets the same keys only when it did not.
 	preBootApplied *bool
 	// initSucceeded, when set, is told that `incus init` created the container,
-	// before the checks and preStart run. A caller that must delete only an
-	// instance this call created reads it instead of guessing from `incus list`
-	// around the launch: a name Incus already had fails init with "already
-	// exists", so initSucceeded stays false and that container is left alone.
+	// before the checks and preStart run, and is reset to false before every
+	// init: after a recreate it reports only whether THAT creation was made. A
+	// caller that must delete only an instance this call created reads it
+	// instead of guessing from `incus list` around the launch: a name Incus
+	// already had fails init with "already exists", so initSucceeded stays
+	// false and that container is left alone.
 	initSucceeded *bool
+	// preStartDone, when set, is told that a creation cleared its checks and
+	// the preStart hook — a later failure is then the container's own start,
+	// not a refused setup — and is reset to false at the start of every
+	// creation: an ephemeral start that recreates the container must not
+	// inherit the first creation's cleared state, or a refusal on the
+	// recreated container would delete nothing.
+	preStartDone *bool
 	// startRetry, when set, runs the container's start (with its own
 	// fallbacks) through it — e.g. an address-pool retry. nil = one start.
 	startRetry func(containerName string, start func(string) error) error
@@ -1128,6 +1137,17 @@ func InitArgs(imageAlias, containerName, pool string, ephemeral bool, config []s
 // the container. The policy is applied once here, before first boot, so no
 // caller needs to patch it on afterward.
 func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	// Each creation judges itself: an ephemeral start that recreates the
+	// container after Incus deleted a failed one must not inherit the first
+	// creation's flags — a recreate whose init fails must not leave "created"
+	// set (a delete would then hit whoever took the name), and one whose
+	// checks or preStart hook fail must not inherit "pre-start cleared".
+	if opts.initSucceeded != nil {
+		*opts.initSucceeded = false
+	}
+	if opts.preStartDone != nil {
+		*opts.preStartDone = false
+	}
 	args := InitArgs(imageAlias, containerName, pool, ephemeral, opts.config, policy)
 	// A refused preBoot key creates nothing: retry the plain creation, which
 	// reports a real failure, and let preStart set the keys one by one.
@@ -1162,7 +1182,14 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 		return err
 	}
 	if preStart != nil {
-		return preStart()
+		if err := preStart(); err != nil {
+			return err
+		}
+	}
+	// The creation cleared its checks and hook: from here a failure is the
+	// container's own start, not a refused setup.
+	if opts.preStartDone != nil {
+		*opts.preStartDone = true
 	}
 	return nil
 }

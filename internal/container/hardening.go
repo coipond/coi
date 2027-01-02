@@ -193,6 +193,20 @@ func ReadKernelSurfaceConfig(containerName string) (map[string]string, error) {
 	return readKernelSurfaceConfig(containerName, false)
 }
 
+// RestoreKernelSurfaceConfig writes a previous instance-local kernel-surface
+// config back exactly as ReadKernelSurfaceConfig read it (an empty value
+// unsets the key), in one `incus config set`. A caller that converged a
+// container and then had to refuse — the effective config still defeats the
+// policy, a profile value no instance-local write can override — uses it to
+// undo the convergence, so the refused container keeps the config it had.
+func RestoreKernelSurfaceConfig(containerName string, previous map[string]string) error {
+	args := []string{"config", "set", containerName}
+	for _, key := range kernelSurfaceKeys {
+		args = append(args, key+"="+previous[key])
+	}
+	return IncusExec(args...)
+}
+
 func readKernelSurfaceConfig(containerName string, expanded bool) (map[string]string, error) {
 	result := make(map[string]string, len(kernelSurfaceKeys))
 	for _, key := range kernelSurfaceKeys {
@@ -209,6 +223,12 @@ func readKernelSurfaceConfig(containerName string, expanded bool) (map[string]st
 	}
 	return result, nil
 }
+
+// KernelSurfaceReconcileNotice is logged whenever a reconcile actually rewrote
+// a container's kernel-surface config: the rewrite also resets any manual
+// `incus config set` hardening back to the policy, so it must never be silent.
+// Every caller that reconciles prints this one wording.
+const KernelSurfaceReconcileNotice = "Reconciled docker/kernel-hardening settings to the current config (any manual security.nesting/syscalls overrides were reset)"
 
 // ReconcileKernelSurfacePolicy converges an existing STOPPED container to the
 // policy, but only when its instance-local config does not already match — so
