@@ -170,16 +170,17 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				// A concurrent `coi image publish` may be reading this
 				// stopped container into an image; deleting it mid-publish
 				// loses both. Take the publish lock before the save and
-				// hold it across the delete: busy means a publish (or a
-				// `coi clean` or address sweep that takes it too) is
-				// working on this container, so refuse rather than race
-				// it. TryLockForDelete is not used here: the launch already
+				// hold it across the delete: busy means a publish, a
+				// session Cleanup mid-delete, a `coi clean` or an address
+				// sweep (which take this lock too) is working on this
+				// container, so refuse rather than race it.
+				// TryLockForDelete is not used here: the launch already
 				// holds the launch lock, and its own try-lock would read
 				// that as busy.
 				publishRelease, err := TryLockForPublish(st.result.ContainerName)
 				if err != nil {
 					if errors.Is(err, flock.ErrBusy) {
-						return nil, fmt.Errorf("another coi is publishing %s as an image; try again when it finishes", st.result.ContainerName)
+						return nil, fmt.Errorf("another coi is publishing or deleting %s; try again when it finishes", st.result.ContainerName)
 					}
 					return nil, fmt.Errorf("could not take the publish lock for %s: %w", st.result.ContainerName, err)
 				}

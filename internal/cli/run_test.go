@@ -13,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -761,11 +762,73 @@ func TestLaunchOrReuse_RefusesLeftoverBeingPublished(t *testing.T) {
 	}
 	defer release()
 	err = launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
-	if err == nil || !strings.Contains(err.Error(), "publishing") {
-		t.Fatalf("err = %v, want the publish refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "another coi is publishing or deleting coi-abc12345-1; try again when it finishes") {
+		t.Fatalf("err = %v, want the publish-or-delete refusal", err)
 	}
 	if calls := deleteCalls(t, logPath); len(calls) != 0 {
 		t.Errorf("delete calls = %v, want none while a publish holds the lock", calls)
+	}
+}
+
+// The run's leftover delete runs under the publish lock: held during the
+// delete, free once the call returns.
+func TestLaunchOrReuse_HoldsPublishLockDuringDelete(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stateDir := t.TempDir()
+	lockPath := filepath.Join(home, ".coi", "locks", "coi-abc12345-1.publish.lock")
+	fakeDeleteIncus(t, `  *" delete "*) flock -n `+lockPath+` true && echo FREE > `+stateDir+`/pubstate || echo HELD > `+stateDir+`/pubstate ;;
+  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+`)
+	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
+	if err != nil {
+		t.Fatalf("launchOrReuseContainer: %v", err)
+	}
+	state, err := os.ReadFile(filepath.Join(stateDir, "pubstate"))
+	if err != nil {
+		t.Fatalf("the delete case did not run: %v", err)
+	}
+	if strings.TrimSpace(string(state)) != "HELD" {
+		t.Errorf("publish lock during delete = %q, want HELD", strings.TrimSpace(string(state)))
+	}
+	lf, err := flock.TryLock(lockPath)
+	if err != nil {
+		t.Errorf("publish lock still held after the call: %v", err)
+	} else {
+		lf.Close()
+	}
+}
+
+// A publish lock that cannot be opened for a reason other than busy (a
+// directory at its path) refuses the run: no waiting fixes it, and the
+// leftover must not be deleted unguarded.
+func TestLaunchOrReuse_UnopenablePublishLockRefuses(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	logPath := fakeDeleteIncus(t, `  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+`)
+	if err := os.MkdirAll(filepath.Join(home, ".coi", "locks", "coi-abc12345-1.publish.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
+	if err == nil || !strings.Contains(err.Error(), "could not take the publish lock") {
+		t.Fatalf("err = %v, want the lock error", err)
+	}
+	if calls := deleteCalls(t, logPath); len(calls) != 0 {
+		t.Errorf("delete calls = %v, want none when the lock cannot be taken", calls)
+	}
+}
+
+// A failed leftover delete is reported, not dropped: the run ends with the
+// incus error instead of launching over a container still there.
+func TestLaunchOrReuse_LeftoverDeleteError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeDeleteIncus(t, `  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+  *" delete "*) echo "Error: Instance is in use" >&2; exit 1 ;;
+`)
+	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
+	if err == nil || !strings.Contains(err.Error(), "failed to delete existing container") {
+		t.Fatalf("err = %v, want the delete failure", err)
 	}
 }
 

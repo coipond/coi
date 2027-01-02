@@ -210,11 +210,12 @@ func renewGuestLease(ctx context.Context, name string, waited time.Duration, log
 	}
 }
 
-// lockForAddressRestart holds the container's launch and cleanup locks across
-// the restart: between the stop and the start the container is briefly
-// STOPPED, and the address sweep could delete it, another launch could take
-// its slot, or `coi clean` could delete it (clean takes the same lock pair
-// before deleting a stopped container, for any name). A busy lock means
+// lockForAddressRestart holds the container's launch, cleanup and publish
+// locks across the restart: between the stop and the start the container is
+// briefly STOPPED, and the address sweep could delete it, another launch
+// could take its slot, `coi clean` could delete it, or a publish could be
+// reading it (clean and the sweep take the same lock trio before deleting a
+// stopped container, for any name). A busy lock means
 // another coi operation owns the container: wait for it up to
 // addressLockWait, then give up on the restart — with the failure cause
 // logged, because the container keeps running without an address and exit 7

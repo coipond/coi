@@ -79,11 +79,73 @@ func TestPhaseReconcileExisting_RefusesLeftoverBeingPublished(t *testing.T) {
 		result: &SetupResult{Manager: container.NewManager(name), ContainerName: name},
 	}
 	if _, err := st.phaseReconcileExisting(context.Background()); err == nil ||
-		!strings.Contains(err.Error(), "publishing") {
-		t.Fatalf("err = %v, want the publish refusal", err)
+		!strings.Contains(err.Error(), "another coi is publishing or deleting "+name+"; try again when it finishes") {
+		t.Fatalf("err = %v, want the publish-or-delete refusal", err)
 	}
 	b, _ := os.ReadFile(logPath)
 	if strings.Contains(string(b), "delete ") {
 		t.Errorf("a container being published must not be deleted; calls:\n%s", b)
+	}
+}
+
+// The slot-reuse delete runs under the publish lock, so a publish cannot
+// start reading the container mid-delete; the lock is free once the phase
+// returns.
+func TestPhaseReconcileExisting_HoldsPublishLockDuringDelete(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "coi-9c9c9c9c-1"
+	pubPath, err := publishLockFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := `  *" delete "*) flock -n ` + pubPath + ` true && echo FREE > $d/pubstate || echo HELD > $d/pubstate ;;
+`
+	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", cases)
+	st := &setupState{
+		opts:   SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}},
+		result: &SetupResult{Manager: container.NewManager(name), ContainerName: name},
+	}
+	if _, err := st.phaseReconcileExisting(context.Background()); err != nil {
+		t.Fatalf("phaseReconcileExisting: %v", err)
+	}
+	state, err := os.ReadFile(filepath.Join(filepath.Dir(logPath), "pubstate"))
+	if err != nil {
+		t.Fatalf("the delete case did not run: %v", err)
+	}
+	if strings.TrimSpace(string(state)) != "HELD" {
+		t.Errorf("publish lock during delete = %q, want HELD", strings.TrimSpace(string(state)))
+	}
+	if cf, err := tryPublishLock(name); err != nil {
+		t.Errorf("publish lock still held after the phase returned: %v", err)
+	} else {
+		cf.Close()
+	}
+}
+
+// A publish lock that cannot be opened for a reason other than busy (a
+// directory at its path) refuses the launch: no waiting fixes it, and the
+// leftover must not be deleted unguarded.
+func TestPhaseReconcileExisting_UnopenablePublishLockRefuses(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "coi-9d9d9d9d-1"
+	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+	pubPath, err := publishLockFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pubPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st := &setupState{
+		opts:   SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}},
+		result: &SetupResult{Manager: container.NewManager(name), ContainerName: name},
+	}
+	if _, err := st.phaseReconcileExisting(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "could not take the publish lock") {
+		t.Fatalf("err = %v, want the lock error", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "delete ") {
+		t.Errorf("no delete when the lock cannot be taken; calls:\n%s", b)
 	}
 }

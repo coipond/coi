@@ -399,12 +399,13 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 		// A concurrent `coi image publish` may be reading this stopped
 		// container into an image; deleting it mid-publish loses both.
 		// Take the publish lock and hold it across the delete: busy means
-		// a publish (or a `coi clean` or address sweep that takes it too)
-		// is working on this container, so refuse rather than race it.
+		// a publish, a session Cleanup mid-delete, a `coi clean` or an
+		// address sweep (which take this lock too) is working on this
+		// container, so refuse rather than race it.
 		publishRelease, err := session.TryLockForPublish(containerName)
 		if err != nil {
 			if errors.Is(err, flock.ErrBusy) {
-				return fmt.Errorf("another coi is publishing %s as an image; try again when it finishes", containerName)
+				return fmt.Errorf("another coi is publishing or deleting %s; try again when it finishes", containerName)
 			}
 			return fmt.Errorf("could not take the publish lock for %s: %w", containerName, err)
 		}

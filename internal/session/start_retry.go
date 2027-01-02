@@ -148,9 +148,10 @@ func reclaimStaleContainerAddresses(self string, logger func(string)) {
 // reclaimStoppedContainer frees one stopped slot container's address, saving
 // its session data first when a saved session owns it; owner is that session
 // as found by the sweep's single scan, the zero value when no saved session
-// names the container. It takes the identity launch lock and the container's
-// cleanup lock — both held across the save and delete and released on every
-// path — and skips the container when either is busy: a launch, a cleanup or
+// names the container. It takes the identity launch lock, the container's
+// cleanup lock and its publish lock — all held across the save and delete
+// and released on every path — and skips the container when any is busy: a
+// launch, a cleanup or
 // another start's retry in progress means it is not a leftover, and a launch
 // is exactly what a burst of starts looks like. It deletes only when no
 // saved session names the container, when the container was created after

@@ -1171,10 +1171,10 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	for _, plan := range plans {
 		for _, name := range plan.containers {
 			// The listing may be old (the prompt can take any time): delete
-			// only under the launch and cleanup locks, and only when the
-			// state read again under them is still the same stopped
-			// instance. A container the re-check found not stopped joins the
-			// kept counts printed below.
+			// only under the launch, cleanup and publish locks, and only
+			// when the state read again under them is still the same
+			// stopped instance. A container the re-check found not stopped
+			// joins the kept counts printed below.
 			release, ok, liveStatus := lockStillStopped(name, listedUUID[name])
 			if !ok {
 				if liveStatus != "" {
