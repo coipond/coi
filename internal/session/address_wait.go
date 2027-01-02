@@ -215,12 +215,12 @@ func renewGuestLease(ctx context.Context, name string, waited time.Duration, log
 // briefly STOPPED, and the address sweep could delete it, another launch
 // could take its slot, `coi clean` could delete it, or a publish could be
 // reading it (clean and the sweep take the same lock trio before deleting a
-// stopped container, for any name). A busy lock means
-// another coi operation owns the container: wait for it up to
-// addressLockWait, then give up on the restart — with the failure cause
-// logged, because the container keeps running without an address and exit 7
-// alone would not say why. A lock error that is not busy (an unwritable lock
-// dir, say) ends the same way at once: no polling can fix it.
+// stopped container, for any name). A busy lock means another coi operation
+// owns the container: wait for it up to addressLockWait, then give up on the
+// restart — with the failure cause logged, because the container keeps
+// running without an address and exit 7 alone would not say why. A lock
+// error that is not busy (an unwritable lock dir, say) ends the same way at
+// once: no polling can fix it.
 func lockForAddressRestart(ctx context.Context, name string, logf func(string)) (func(), error) {
 	deadline := time.Now().Add(addressLockWait)
 	for {

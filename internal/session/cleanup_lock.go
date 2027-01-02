@@ -27,12 +27,12 @@ import (
 // one restart (for any name: `coi clean` takes the same locks plus the
 // publish lock before deleting a stopped container, so the restart also
 // keeps clean off a container it briefly stopped): a container whose lock
-// is held is being saved, deleted or
-// started by someone else and the sweep skips it. It is per container, so it
-// never waits behind another container's work. Only Cleanup and the address
-// wait ever wait for the lock, and the address wait polls while holding no
-// lock of its own: the sweep, a start retry and `coi clean` TryLock it
-// without waiting, so a waiting Cleanup cannot deadlock against them.
+// is held is being saved, deleted or started by someone else and the sweep
+// skips it. It is per container, so it never waits behind another
+// container's work. Only Cleanup and the address wait ever wait for the
+// lock, and the address wait polls while holding no lock of its own: the
+// sweep, a start retry and `coi clean` TryLock it without waiting, so a
+// waiting Cleanup cannot deadlock against them.
 
 // Publish lock.
 //
