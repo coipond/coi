@@ -195,7 +195,9 @@
                                  # is the real backstop.
 
 [ssh]
-# forward_agent = false          # forward the host SSH agent into the container
+# forward_agent = false          # forward the host SSH agent into the container:
+                                 # the container can list the keys and sign with them,
+                                 # but cannot add, remove or lock keys on the host agent
                                  # (true is trusted-scope only; ignored from a project config)
 
 [security]

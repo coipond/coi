@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -127,6 +129,94 @@ func TestContainerStart_FrozenIntactPolicyBareResume(t *testing.T) {
 	}
 	if callIndex(log, "pause "+name) >= 0 {
 		t.Errorf("want no pause; calls:\n%s", log)
+	}
+}
+
+// A frozen container resumed by `coi container start` goes through the same
+// ssh-agent device reconcile as any other start: with forwarding off the
+// leftover device is dropped after the resume.
+func TestContainerStart_FrozenResumeReconcilesAgentDevice(t *testing.T) {
+	const name = "coi-abc12345-1"
+	agentCfg := nicHardenedConfig + "  ssh-agent:\n    type: proxy\n    connect: unix:/tmp/old-agent.sock\n    listen: unix:/tmp/agent.sock\n"
+	setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
+	logPath := fakeIncusCases(t, name, agentCfg, "FROZEN", "")
+	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
+	stubPolicyIntact(t, true, true)
+
+	if err := executeArgs(t, "container", "start", name); err != nil {
+		t.Fatalf("err = %v, want success", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	log := string(b)
+	start := callIndex(log, "start "+name)
+	remove := callIndex(log, "config device remove "+name+" ssh-agent")
+	if start < 0 || remove < start {
+		t.Errorf("want the ssh-agent device dropped after the resume; calls:\n%s", log)
+	}
+}
+
+// A frozen resume whose ssh-agent device already points at the relay keeps it
+// without a probe: the resume did not boot the guest, so the listener in the
+// container's /tmp survived. No exec, no device churn. The short HOME keeps
+// the relay socket path under the Unix socket length limit.
+func TestContainerStart_FrozenResumeKeepsAgentDevice(t *testing.T) {
+	const name = "coi-abc12345-1"
+	home, err := os.MkdirTemp("", "coiag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	t.Setenv("COI_CONFIG", "")
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(home, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userCfg := "[network]\nmode = \"restricted\"\nuse_sudo = false\n[ssh]\nforward_agent = true\n"
+	if err := os.WriteFile(filepath.Join(home, ".coi", "config.toml"), []byte(userCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A relay is already listening where the device connects and the host
+	// agent is there: the start reuses both and touches no device.
+	_, sockPath, _, _, err := agentRelayPaths(name, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	relayLn, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relayLn.Close()
+	agentLn, err := net.Listen("unix", filepath.Join(t.TempDir(), "agent.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agentLn.Close()
+	t.Setenv("SSH_AUTH_SOCK", agentLn.Addr().String())
+
+	devCfg := nicHardenedConfig + "  ssh-agent:\n    type: proxy\n    connect: unix:" + sockPath +
+		"\n    listen: unix:/tmp/ssh-agent.sock\n    bind: container\n    uid: \"1000\"\n    gid: \"1000\"\n    mode: \"0600\"\n"
+	logPath := fakeIncusCases(t, name, devCfg, "FROZEN", "")
+	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
+	stubPolicyIntact(t, true, true)
+
+	if err := executeArgs(t, "container", "start", name); err != nil {
+		t.Fatalf("err = %v, want success", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	log := string(b)
+	if callIndex(log, "start "+name) < 0 {
+		t.Fatalf("want the container resumed; calls:\n%s", log)
+	}
+	if strings.Contains(log, "exec") {
+		t.Errorf("want no socket probe when the resumed device already matches; calls:\n%s", log)
+	}
+	if callIndex(log, "config device remove "+name+" ssh-agent") >= 0 {
+		t.Errorf("want the matching device kept untouched; calls:\n%s", log)
 	}
 }
 

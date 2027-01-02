@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 )
@@ -258,4 +259,53 @@ func TestAttachToContainer_SignalExitIsNotAnError(t *testing.T) {
 // stdin, the tests inspect the same text.
 func (f *fakeAttachManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
 	return f.ExecCommand(script, opts)
+}
+
+// fakeAgentDevice answers DeviceConfig with a fixed device config.
+type fakeAgentDevice struct{ cfg map[string]string }
+
+func (f fakeAgentDevice) DeviceConfig(string) (map[string]string, bool) {
+	if f.cfg == nil {
+		return nil, false
+	}
+	return f.cfg, true
+}
+
+// The attach warning fires only for a device that forwards the agent
+// unfiltered: no device and a device on the relay socket stay silent.
+func TestWarnUnfilteredAgentForward(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevApp := app
+	t.Cleanup(func() { app = prevApp })
+	app = &App{cfg: &config.Config{Incus: config.IncusConfig{Project: "proj"}}}
+	_, relaySock, _, _, err := agentRelayPaths("c", "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := func(dev agentDeviceReader) string {
+		f, err := os.CreateTemp(t.TempDir(), "stderr")
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev := os.Stderr
+		os.Stderr = f
+		warnUnfilteredAgentForward("c", dev)
+		os.Stderr = prev
+		_ = f.Close()
+		b, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := capture(fakeAgentDevice{}); got != "" {
+		t.Errorf("no device: got %q, want silence", got)
+	}
+	if got := capture(fakeAgentDevice{cfg: map[string]string{"connect": "unix:" + relaySock}}); got != "" {
+		t.Errorf("relay device: got %q, want silence", got)
+	}
+	got := capture(fakeAgentDevice{cfg: map[string]string{"connect": "unix:/run/user/1000/tmux.sock"}})
+	if !strings.Contains(got, "not filtered") {
+		t.Errorf("direct device: got %q, want the warning", got)
+	}
 }

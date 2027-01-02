@@ -43,6 +43,12 @@ type SocketEntry struct {
 	EnvVar        string // Optional env var NAME set to ContainerPath ("" = none)
 	DeviceName    string // Unique Incus proxy-device name
 
+	// RelayPath, when set, is the host socket the proxy device connects to
+	// instead of HostPath: the SSH agent's filtered relay. HostPath stays the
+	// real agent socket, so reports and skip checks name the agent, not the
+	// relay. Empty for a plain [[sockets]] forward.
+	RelayPath string
+
 	// Untrusted is true when this entry came from an untrusted (project-scope)
 	// config file. SourcePath is that file's absolute path. Untrusted sockets are
 	// gated behind explicit trust (`coi trust`).

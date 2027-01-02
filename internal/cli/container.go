@@ -162,6 +162,9 @@ frozen, and nothing about it can be verified.`,
 		})
 
 		stopped := listed && container.StatusIsStopped(status)
+		// Set once the frozen resume below succeeds: the guest was not
+		// booted, so its /tmp and its sockets are intact.
+		resumed := false
 		if err := app.reconcileNICBeforeStart(name, listed, stopped, statusErr); err != nil {
 			return err
 		}
@@ -174,6 +177,7 @@ frozen, and nothing about it can be verified.`,
 			if err := app.resumeFrozenContainer(cmd, name); err != nil {
 				return fmt.Errorf("failed to start container: %w", err)
 			}
+			resumed = true
 		} else {
 			// Recover from the #678 idmapped-mount start failure here too,
 			// rather than handing back a raw Incus error the user can't act
@@ -206,6 +210,17 @@ frozen, and nothing about it can be verified.`,
 					fmt.Fprintf(os.Stderr, "Warning: secret_paths files the host replaces are not hidden again: %v\n", err)
 				}
 			}
+		}
+		// A container started outside a session keeps whatever ssh-agent
+		// device it already had: re-point it at the filtering relay, or drop
+		// it when forwarding is off or the relay cannot start. This runs for
+		// any name: a container used through `coi shell --container <name>`
+		// carries the device too. A warning only: a start must not fail
+		// because the agent forward changed.
+		if app.cfg != nil {
+			session.ReconcileSSHAgentForward(container.NewManager(name), name, config.BoolVal(app.cfg.SSH.ForwardAgent), resumed, app.startAgentRelay, func(m string) {
+				fmt.Fprintln(os.Stderr, m)
+			})
 		}
 
 		fmt.Fprintf(os.Stderr, "Container %s started\n", name)

@@ -25,6 +25,7 @@ type ConfigureOptions struct {
 	NetworkConfig               *config.NetworkConfig // Network isolation mode and rules
 	LimitsConfig                *config.LimitsConfig  // Runtime limits (max_duration, max_processes); Network.Egress, when set, is checked against the running instance's eth0 limits.egress (a mismatch is refused), never applied
 	ForwardSSH                  bool                  // Forward host SSH agent into container
+	StartAgentRelay             AgentRelayStarter     // Brings up the SSH agent relay (nil = agent not forwarded)
 	Timezone                    string                // IANA timezone name (e.g., "Europe/Warsaw"), empty = UTC
 	ToolName                    string                // "claude" triggers managed settings injection
 	PermissionMode              string                // Tool permission mode: "bypass" (default) or "interactive"; "interactive" skips Claude auto-mode suppression (#764)
@@ -148,7 +149,7 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 
 	// 2. SSH agent forwarding
 	if opts.ForwardSSH {
-		socketPath, err := SetupSSHAgentForwarding(mgr, opts.ContainerName, opts.Logger)
+		socketPath, err := SetupSSHAgentForwarding(mgr, opts.ContainerName, opts.StartAgentRelay, opts.Logger)
 		if err != nil {
 			opts.Logger(fmt.Sprintf("Warning: SSH agent forwarding failed: %v", err))
 		} else if socketPath != "" {

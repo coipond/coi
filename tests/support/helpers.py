@@ -170,6 +170,15 @@ def fake_lan(subnet, hosts=(20, 21), ports=(443, 8080)):
         sh("ip", "link", "del", host_if, check=False)
 
 
+# AGENT_KEY_COMMENT marks the throwaway key host_ssh_agent() adds, so tests
+# can check the container sees exactly that key.
+AGENT_KEY_COMMENT = "coi-agent-list-sign-test"
+
+# AGENT_PROBE lists the agent's keys inside the container through the forwarded
+# socket and echoes the exit status (ssh-add -l exits 2 when it can't connect).
+AGENT_PROBE = "SSH_AUTH_SOCK=/tmp/ssh-agent.sock ssh-add -l; echo rc=$?"
+
+
 @contextlib.contextmanager
 def host_ssh_agent(key_comment):
     """Run a throwaway ssh-agent holding a fresh ed25519 key (comment
@@ -1630,6 +1639,20 @@ def assert_env_masked(coi_binary, container_name):
 
 
 NIC_SECURITY_KEYS = ("security.ipv4_filtering", "security.mac_filtering", "security.port_isolation")
+
+
+def container_running(container_name):
+    """True when `incus list` reports the container as Running. An incus call
+    that fails is reported as running: unknown must not read as stopped."""
+    r = subprocess.run(
+        ["incus", "list", "--format=json"], capture_output=True, text=True, timeout=30
+    )
+    if r.returncode != 0:
+        return True
+    return any(
+        c.get("name") == container_name and c.get("status") == "Running"
+        for c in json.loads(r.stdout)
+    )
 
 
 def container_device_get(container_name, device, key):

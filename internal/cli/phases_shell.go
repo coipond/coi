@@ -412,6 +412,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 					Ports:           portConfig,
 					Sockets:         socketConfig,
 					ForwardSSHAgent: config.BoolVal(a.cfg.SSH.ForwardAgent),
+					StartAgentRelay: a.startAgentRelay,
 				},
 				Context: session.ContextOptions{
 					FilePath:         a.cfg.Tool.ContextFile,

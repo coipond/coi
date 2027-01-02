@@ -60,6 +60,7 @@ type NetworkOptions struct {
 	Ports           *PortConfig           // Configured [[ports]] entries to publish on the host
 	Sockets         *SocketConfig         // Forwarded host unix sockets
 	ForwardSSHAgent bool                  // Forward host SSH agent to container
+	StartAgentRelay AgentRelayStarter     // Brings up the SSH agent relay (nil = agent not forwarded)
 }
 
 // ContextOptions groups the sandbox-context injection settings.

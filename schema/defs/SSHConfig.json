@@ -5,7 +5,7 @@
   "properties": {
     "forward_agent": {
       "type": "boolean",
-      "description": "Forward the host SSH agent into the container (default: false)"
+      "description": "Forward the host SSH agent into the container (default: false). The container can list the keys and sign with them, but cannot add, remove or lock keys on the host agent."
     }
   }
 }

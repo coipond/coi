@@ -1112,3 +1112,22 @@ func (f *fakeGrantsManager) ExecScript(script string, opts container.ExecCommand
 func (f *restoreFake) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
 	return f.ExecCommand(script, opts)
 }
+
+// The SSH agent's device connects to the filtering relay, but the startup
+// report names the real agent socket, not the relay socket.
+func TestAttachedSockets_ReportsAgentNotRelay(t *testing.T) {
+	devices := map[string]container.SocketDevice{
+		"ssh-agent": {HostPath: "/home/u/.coi/run/c.agent.sock", ContainerPath: "/tmp/ssh-agent.sock"},
+	}
+	forwarded := []SocketEntry{{
+		HostPath: "/run/user/1000/vscode-ssh-auth.sock", RelayPath: "/home/u/.coi/run/c.agent.sock",
+		ContainerPath: "/tmp/ssh-agent.sock", EnvVar: "SSH_AUTH_SOCK", DeviceName: "ssh-agent",
+	}}
+	out := attachedSockets(devices, forwarded)
+	if len(out) != 1 {
+		t.Fatalf("out = %+v, want one entry", out)
+	}
+	if out[0].HostPath != "/run/user/1000/vscode-ssh-auth.sock" {
+		t.Errorf("reported host = %q, want the agent socket, not the relay", out[0].HostPath)
+	}
+}
