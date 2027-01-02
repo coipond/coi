@@ -2,7 +2,7 @@
 Test for coi clean - prunes lock files of containers that no longer exist.
 
 Tests that:
-1. Launch and cleanup locks of a live container are kept
+1. Launch, cleanup and publish locks of a live container are kept
 2. Locks of absent containers are removed, a lock held by another process
    is skipped
 3. --dry-run only counts
@@ -26,10 +26,11 @@ LOCKS_DIR = Path.home() / ".coi" / "locks"
 
 
 def _owner_gone(path, containers):
-    """Replicates lockOwnerExists: a cleanup lock names one container, a
-    launch lock guards the slot family <key>-<slot>."""
-    if path.name.endswith(".cleanup.lock"):
-        return path.name[: -len(".cleanup.lock")] not in containers
+    """Replicates lockOwnerExists: a cleanup or publish lock names one
+    container, a launch lock guards the slot family <key>-<slot>."""
+    for suffix in (".cleanup.lock", ".publish.lock"):
+        if path.name.endswith(suffix):
+            return path.name[: -len(suffix)] not in containers
     key = path.name[: -len(".lock")]
     return not any(c.startswith(key + "-") for c in containers)
 
@@ -56,8 +57,8 @@ def test_clean_prunes_stale_locks(coi_binary, cleanup_containers, workspace_dir)
     Test that coi clean removes lock files of containers that no longer exist.
 
     Flow:
-    1. Launch a container; write its launch and cleanup locks, stale locks
-       for absent containers, and one lock this process holds
+    1. Launch a container; write its launch, cleanup and publish locks, stale
+       locks for absent containers, and one lock this process holds
     2. coi clean --dry-run counts the free stale locks and removes nothing
     3. coi clean --force removes them, keeps the live and the held ones
     4. Delete the container, release the held lock: the next clean removes
@@ -68,11 +69,21 @@ def test_clean_prunes_stale_locks(coi_binary, cleanup_containers, workspace_dir)
     launch_key = container_name.rsplit("-", 1)[0]
 
     live_cleanup = LOCKS_DIR / f"{container_name}.cleanup.lock"
+    live_publish = LOCKS_DIR / f"{container_name}.publish.lock"
     live_launch = LOCKS_DIR / f"{launch_key}.lock"
     stale_cleanup = LOCKS_DIR / f"{prefix}ffffffff-9.cleanup.lock"
+    stale_publish = LOCKS_DIR / f"{prefix}ffffffff-9.publish.lock"
     stale_launch = LOCKS_DIR / f"{prefix}ffffffff.lock"
     busy = LOCKS_DIR / f"{prefix}cafebabe-1.cleanup.lock"
-    mine = (live_cleanup, live_launch, stale_cleanup, stale_launch, busy)
+    mine = (
+        live_cleanup,
+        live_publish,
+        live_launch,
+        stale_cleanup,
+        stale_publish,
+        stale_launch,
+        busy,
+    )
 
     LOCKS_DIR.mkdir(parents=True, exist_ok=True)
     for path in mine:
@@ -124,8 +135,9 @@ def test_clean_prunes_stale_locks(coi_binary, cleanup_containers, workspace_dir)
         assert result.returncode == 0, f"coi clean should succeed. stderr: {result.stderr}"
         assert f"Removed {expected} stale lock file(s)" in result.stdout, result.stdout
         assert not stale_cleanup.exists(), "the stale cleanup lock survived"
+        assert not stale_publish.exists(), "the stale publish lock survived"
         assert not stale_launch.exists(), "the stale launch lock survived"
-        for path in (live_cleanup, live_launch, busy):
+        for path in (live_cleanup, live_publish, live_launch, busy):
             assert path.exists(), f"clean removed {path.name} of a live or held container"
 
         # === Phase 5: After the container is gone, its locks go too ===
@@ -141,7 +153,7 @@ def test_clean_prunes_stale_locks(coi_binary, cleanup_containers, workspace_dir)
         fcntl.flock(busy_fd, fcntl.LOCK_UN)
 
         expected = _free_stale_lock_count()
-        assert expected >= 3, "the released and orphaned locks should count as stale"
+        assert expected >= 4, "the released and orphaned locks should count as stale"
         result = subprocess.run(
             [coi_binary, "clean", "--force"],
             capture_output=True,
@@ -150,7 +162,7 @@ def test_clean_prunes_stale_locks(coi_binary, cleanup_containers, workspace_dir)
         )
         assert result.returncode == 0, f"coi clean should succeed. stderr: {result.stderr}"
         assert f"Removed {expected} stale lock file(s)" in result.stdout, result.stdout
-        for path in (live_cleanup, live_launch, busy):
+        for path in (live_cleanup, live_publish, live_launch, busy):
             assert not path.exists(), f"{path.name} survived after its container went away"
     finally:
         fcntl.flock(busy_fd, fcntl.LOCK_UN)

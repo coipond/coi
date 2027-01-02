@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/coipond/coi/internal/flock"
@@ -23,14 +24,32 @@ import (
 // clean` can delete a non-slot container during its save. The lock is held
 // for the whole of such a Cleanup and such a retry, and, next to the launch
 // lock, by the sweep around each delete and by the address wait across its
-// one restart (for any name: `coi clean` takes the same pair before deleting
-// a stopped container, so the restart also keeps clean off a container it
-// briefly stopped): a container whose lock is held is being saved, deleted or
-// started by someone else and the sweep skips it. It is per container, so it
-// never waits behind another container's work. Only Cleanup and the address
-// wait ever wait for the lock, and the address wait polls while holding no
-// lock of its own: the sweep, a start retry and `coi clean` TryLock it
-// without waiting, so a waiting Cleanup cannot deadlock against them.
+// one restart (for any name: `coi clean` takes the same locks plus the
+// publish lock before deleting a stopped container, so the restart also
+// keeps clean off a container it briefly stopped): a container whose lock
+// is held is being saved, deleted or started by someone else and the sweep
+// skips it. It is per container, so it never waits behind another
+// container's work. Only Cleanup and the address wait ever wait for the
+// lock, and the address wait polls while holding no lock of its own: the
+// sweep, a start retry and `coi clean` TryLock it without waiting, so a
+// waiting Cleanup cannot deadlock against them.
+
+// Publish lock.
+//
+// `coi image publish` stops a running container and then reads its rootfs
+// into an image, which takes as long as the rootfs is large. That stop ends
+// the session that owned the container, and the session's Cleanup deletes the
+// stopped container as soon as it has saved — while the publish is still
+// reading it, so the publish fails and the container is gone with no image.
+// The publish therefore holds a per-container publish lock for its whole run,
+// from before the stop to after its own delete. A Cleanup takes the same lock
+// just before it deletes a stopped container: busy means a publish (or a
+// `coi clean` or address sweep, which take it through TryLockForDelete) is
+// working on that container, so the Cleanup leaves it to that operation. It
+// is a try-lock that never waits, so it cannot deadlock against the cleanup
+// lock a Cleanup already holds: the publish takes only this lock and waits for
+// none. The kernel drops it when the publish exits, so a killed publish keeps
+// nothing forever.
 
 // cleanupLockTimeout bounds how long Cleanup waits for a held cleanup lock.
 // Its legitimate holders are a sweep and another Cleanup (each saves and
@@ -59,10 +78,27 @@ func cleanupLockFile(containerName string) (string, error) {
 	return filepath.Join(dir, containerName+".cleanup.lock"), nil
 }
 
-// tryCleanupLock takes a container's cleanup lock without waiting, returning
-// ErrBusy when another holder has it. The caller closes the file to release
-// it.
-func tryCleanupLock(containerName string) (*os.File, error) {
+// publishLockFile is the path of the publish lock for a container, beside the
+// cleanup lock so one temp dir redirects both in tests. `incus publish` also
+// accepts <container>/<snapshot>; a snapshot lives in its container, so the
+// lock guards the container part: deleting that container would delete the
+// snapshot mid-publish. Cutting at the first slash also keeps the lock file
+// one name inside the lock dir whatever the caller passed.
+func publishLockFile(containerName string) (string, error) {
+	dir, err := launchLocksDir()
+	if err != nil {
+		return "", err
+	}
+	if i := strings.IndexByte(containerName, '/'); i >= 0 {
+		containerName = containerName[:i]
+	}
+	return filepath.Join(dir, containerName+".publish.lock"), nil
+}
+
+// tryLockFile creates the lock dir and takes an exclusive flock on path
+// without waiting, returning ErrBusy when another holder has it. The caller
+// closes the file to release it.
+func tryLockFile(path string) (*os.File, error) {
 	dir, err := launchLocksDir()
 	if err != nil {
 		return nil, err
@@ -70,11 +106,29 @@ func tryCleanupLock(containerName string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	return flock.TryLock(path)
+}
+
+// tryCleanupLock takes a container's cleanup lock without waiting, returning
+// ErrBusy when another holder has it. The caller closes the file to release
+// it.
+func tryCleanupLock(containerName string) (*os.File, error) {
 	path, err := cleanupLockFile(containerName)
 	if err != nil {
 		return nil, err
 	}
-	return flock.TryLock(path)
+	return tryLockFile(path)
+}
+
+// tryPublishLock takes a container's publish lock without waiting, returning
+// ErrBusy when another holder has it. The caller closes the file to release
+// it.
+func tryPublishLock(containerName string) (*os.File, error) {
+	path, err := publishLockFile(containerName)
+	if err != nil {
+		return nil, err
+	}
+	return tryLockFile(path)
 }
 
 // waitCleanupLock takes a container's cleanup lock, waiting up to
@@ -118,16 +172,31 @@ func acquireCleanupLock(containerName string, logger func(string)) (release func
 	}
 }
 
+// TryLockForPublish takes, without waiting, a container's publish lock: the
+// lock `coi image publish` holds for its whole run and a session Cleanup
+// takes just before it deletes a stopped container. While it is held a
+// publish is reading the container's rootfs into an image, so neither a
+// Cleanup nor `coi clean` nor the address sweep may delete it. It returns an
+// error wrapping flock.ErrBusy when a holder has it; release frees it and is
+// safe to call once.
+func TryLockForPublish(containerName string) (release func(), err error) {
+	lock, err := tryPublishLock(containerName)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = lock.Close() }, nil
+}
+
 // TryLockForDelete takes, without waiting, the locks a launch, a session
-// Cleanup, the address sweep and `coi clean` hold around a container: the
-// launch lock of its identity (for a slot-named container) and its cleanup
-// lock. For a slot name, while both are held no coi launch can pick, create
-// or restart the container and no Cleanup is saving it, so a caller that
-// re-checks the container under them sees what it deletes; for any other name
-// they exclude the other holders of this helper — the address-wait restart
-// and `coi clean` take them for every name. It returns an error wrapping
-// flock.ErrBusy when either lock is held; release frees both and is safe to
-// call once.
+// Cleanup, a publish, the address sweep and `coi clean` hold around a
+// container: the launch lock of its identity (for a slot-named container),
+// its cleanup lock and its publish lock. For a slot name, while all three are
+// held no coi launch can pick, create or restart the container, no Cleanup is
+// saving it and no publish is reading it, so a caller that re-checks the
+// container under them sees what it deletes; for any other name they exclude
+// the other holders of this helper — the address-wait restart and `coi clean`
+// take them for every name. It returns an error wrapping flock.ErrBusy when
+// any lock is held; release frees them and is safe to call once.
 func TryLockForDelete(containerName string) (release func(), err error) {
 	var launch *os.File
 	if hash, _, perr := ParseContainerName(containerName); perr == nil {
@@ -153,7 +222,16 @@ func TryLockForDelete(containerName string) (release func(), err error) {
 		}
 		return nil, err
 	}
+	publish, err := tryPublishLock(containerName)
+	if err != nil {
+		_ = cleanup.Close()
+		if launch != nil {
+			_ = launch.Close()
+		}
+		return nil, err
+	}
 	return func() {
+		_ = publish.Close()
 		_ = cleanup.Close()
 		if launch != nil {
 			_ = launch.Close()

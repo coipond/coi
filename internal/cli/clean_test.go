@@ -1453,10 +1453,10 @@ func TestCleanCommand_PoolsRechecksBeforeDelete(t *testing.T) {
 			// The run's summary counts only what was really deleted: a
 			// container the re-check kept must not join it. The count is
 			// the two steps' deletes (the default step sees the same
-			// listing) plus the one lock file the re-check left behind.
-			wantSummary := "✓ Cleaned 1 item(s)"
+			// listing) plus the two lock files the re-check left behind.
+			wantSummary := "✓ Cleaned 2 item(s)"
 			if tt.wantDelete {
-				wantSummary = "✓ Cleaned 3 item(s)"
+				wantSummary = "✓ Cleaned 4 item(s)"
 			}
 			if !strings.Contains(out, wantSummary+"\n") {
 				t.Errorf("summary lacks %q:\n%s", wantSummary, out)
@@ -1629,8 +1629,9 @@ func TestCleanCommand_RechecksBeforeDelete(t *testing.T) {
 		{name: "restarted", recheck: "coi-aaaaaaaa-1,RUNNING,u1", wantLine: "Skipping coi-aaaaaaaa-1: it is RUNNING now"},
 		{name: "recreated", recheck: "coi-aaaaaaaa-1,STOPPED,u2", wantLine: "Skipping coi-aaaaaaaa-1: it was recreated since it was listed"},
 		{name: "gone", recheck: "", wantLine: "Skipping coi-aaaaaaaa-1: it no longer exists"},
-		{name: "launch in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch or cleanup of it is in progress"},
-		{name: "cleanup in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa-1.cleanup.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch or cleanup of it is in progress"},
+		{name: "launch in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch, cleanup or publish of it is in progress"},
+		{name: "cleanup in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa-1.cleanup.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch, cleanup or publish of it is in progress"},
+		{name: "publish in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa-1.publish.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch, cleanup or publish of it is in progress"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1673,6 +1674,8 @@ func TestLockOwnerExists(t *testing.T) {
 	}{
 		{"coi-abc-1.cleanup.lock", true},
 		{"coi-abc-2.cleanup.lock", false},
+		{"coi-abc-1.publish.lock", true},
+		{"coi-abc-2.publish.lock", false},
 		{"coi-abc.lock", true},
 		{"coi-ab.lock", false},
 		{"other.lock", true},
@@ -1693,9 +1696,12 @@ func TestPruneStaleLocks(t *testing.T) {
 	}
 	names := []string{
 		"coi-gone-1.cleanup.lock", // container gone
+		"coi-gone-1.publish.lock", // container gone
 		"coi-gone.lock",           // launch lock: no coi-gone-* container
 		"coi-busy-1.cleanup.lock", // gone, but held: skipped, never waited on
+		"coi-busy-1.publish.lock", // gone, but held: skipped, never waited on
 		"coi-old-1.cleanup.lock",  // stopped container exists
+		"coi-old-1.publish.lock",  // stopped container exists
 		"coi-old.lock",            // launch lock: coi-old-1 exists
 		"notes.txt",               // not a lock file
 	}
@@ -1704,25 +1710,27 @@ func TestPruneStaleLocks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	held, err := flock.TryLock(filepath.Join(locks, "coi-busy-1.cleanup.lock"))
-	if err != nil {
-		t.Fatal(err)
+	for _, heldName := range []string{"coi-busy-1.cleanup.lock", "coi-busy-1.publish.lock"} {
+		held, err := flock.TryLock(filepath.Join(locks, heldName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
 	}
-	defer held.Close()
 
 	n, err := pruneStaleLocks(map[string]bool{"coi-old-1": true}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Errorf("pruned %d lock files, want 2", n)
+	if n != 3 {
+		t.Errorf("pruned %d lock files, want 3", n)
 	}
-	for _, name := range []string{"coi-gone-1.cleanup.lock", "coi-gone.lock"} {
+	for _, name := range []string{"coi-gone-1.cleanup.lock", "coi-gone-1.publish.lock", "coi-gone.lock"} {
 		if _, err := os.Stat(filepath.Join(locks, name)); !os.IsNotExist(err) {
 			t.Errorf("%s was not removed: %v", name, err)
 		}
 	}
-	for _, name := range []string{"coi-busy-1.cleanup.lock", "coi-old-1.cleanup.lock", "coi-old.lock", "notes.txt"} {
+	for _, name := range []string{"coi-busy-1.cleanup.lock", "coi-busy-1.publish.lock", "coi-old-1.cleanup.lock", "coi-old-1.publish.lock", "coi-old.lock", "notes.txt"} {
 		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
 			t.Errorf("%s was removed: %v", name, err)
 		}

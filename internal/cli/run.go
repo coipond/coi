@@ -13,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/alias"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -395,9 +396,24 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 		if container.DeleteProtected(context.Background(), containerName) {
 			return errors.New(container.DeleteProtectedRefusal(containerName))
 		}
+		// A concurrent `coi image publish` may be reading this stopped
+		// container into an image; deleting it mid-publish loses both.
+		// Take the publish lock and hold it across the delete: busy means
+		// a publish, a session Cleanup mid-delete, a `coi clean` or an
+		// address sweep (which take this lock too) is working on this
+		// container, so refuse rather than race it.
+		publishRelease, err := session.TryLockForPublish(containerName)
+		if err != nil {
+			if errors.Is(err, flock.ErrBusy) {
+				return fmt.Errorf("another coi is publishing or deleting %s; try again when it finishes", containerName)
+			}
+			return fmt.Errorf("could not take the publish lock for %s: %w", containerName, err)
+		}
 		fmt.Fprintf(os.Stderr, "Removing existing container...\n")
-		if err := mgr.Delete(true); err != nil {
-			return fmt.Errorf("failed to delete existing container: %w", err)
+		delErr := mgr.Delete(true)
+		publishRelease()
+		if delErr != nil {
+			return fmt.Errorf("failed to delete existing container: %w", delErr)
 		}
 	}
 	ephemeral := !persistent

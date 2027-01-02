@@ -2,13 +2,16 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/image"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -52,6 +55,21 @@ Examples:
 
 		description, _ := cmd.Flags().GetString("description")
 		compression, _ := cmd.Flags().GetString("compression")
+
+		// Hold the container's publish lock for the whole publish. The
+		// publish stops a running container, and the session that owned it
+		// deletes the stopped container while the publish still reads its
+		// rootfs into the image; a concurrent `coi clean` or address sweep
+		// would too. The lock makes them leave it to this publish. Take it
+		// before any container work so a refused publish stops nothing.
+		release, err := session.TryLockForPublish(containerName)
+		if err != nil {
+			if errors.Is(err, flock.ErrBusy) {
+				return fmt.Errorf("another coi is publishing, deleting or restarting %s; try again when it finishes", containerName)
+			}
+			return fmt.Errorf("could not take the publish lock for %s: %w", containerName, err)
+		}
+		defer release()
 
 		// The image will carry the container's managed /etc/hosts block if
 		// it has one: record the alias BEFORE the image exists, so a mark
