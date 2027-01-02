@@ -164,11 +164,20 @@ func resolveCommonDir(gitDir string) (string, error) {
 	return resolved, nil
 }
 
+// gitdirRelativePath makes a path read from a file inside gitDir absolute the
+// way git reads such paths: a relative path belongs to the gitDir. It is
+// prepended without cleaning because git resolves symlinks before "..", so
+// only a later filepath.EvalSymlinks gives the path git means.
+func gitdirRelativePath(gitDir, target string) string {
+	if filepath.IsAbs(target) {
+		return target
+	}
+	return gitDir + string(filepath.Separator) + target
+}
+
 // commonDirTarget returns the dir named by <gitDir>/commondir, read as git
-// reads it: trailing CR and LF trimmed, a relative path appended to gitDir.
-// The path is not cleaned: git resolves symlinks before "..", so only
-// filepath.EvalSymlinks gives the dir git uses. ok is false when the file is
-// absent.
+// reads it: trailing CR and LF trimmed, a relative path made absolute against
+// gitDir. ok is false when the file is absent.
 func commonDirTarget(gitDir string) (target string, ok bool, err error) {
 	data, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
 	if err != nil {
@@ -178,10 +187,7 @@ func commonDirTarget(gitDir string) (target string, ok bool, err error) {
 		return "", false, err
 	}
 	target = strings.TrimRight(string(data), "\r\n")
-	if !filepath.IsAbs(target) {
-		target = gitDir + string(filepath.Separator) + target
-	}
-	return target, true, nil
+	return gitdirRelativePath(gitDir, target), true, nil
 }
 
 // verifyWorktreeBinding is the security guard: it proves the external dirs are a
@@ -194,7 +200,7 @@ func verifyWorktreeBinding(gitDir, commonDir, workspacePath string) error {
 	if err != nil {
 		return fmt.Errorf("worktree gitdir %q has no back pointer (not a linked worktree): %w", gitDir, err)
 	}
-	back, err := filepath.EvalSymlinks(strings.TrimSpace(string(backData)))
+	back, err := filepath.EvalSymlinks(gitdirRelativePath(gitDir, strings.TrimSpace(string(backData))))
 	if err != nil {
 		return fmt.Errorf("resolve worktree back pointer: %w", err)
 	}

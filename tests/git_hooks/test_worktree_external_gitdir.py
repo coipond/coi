@@ -17,6 +17,7 @@ the *linked worktree checkout dir*; preserve-path is auto-forced so the containe
 path equals the host path and every git pointer resolves.
 """
 
+import os
 import shutil
 import subprocess
 
@@ -106,6 +107,25 @@ def test_git_works_in_worktree(coi_binary, cleanup_containers, wt_cleanup, tmp_p
     )
     combined = result.stdout + result.stderr
     assert result.returncode == 0, f"git must work in a worktree:\n{combined}"
+    assert "true" in result.stdout
+    assert "init" in result.stdout, f"git log should show the commit:\n{combined}"
+
+
+def test_git_works_in_relative_worktree(coi_binary, cleanup_containers, wt_cleanup, tmp_path):
+    """git resolves inside a worktree whose linking files are relative (what
+    `git worktree add --relative-paths` writes): the back pointer is relative
+    to the git dir, not to coi's working directory."""
+    wt, common = _setup_worktree(tmp_path, wt_cleanup)
+    admin = next((common / "worktrees").iterdir())
+    # The CI host git predates --relative-paths (added in 2.48), so rewrite
+    # the linking files by hand in the exact form git 2.48+ writes them.
+    (wt / ".git").write_text(f"gitdir: {os.path.relpath(admin, wt)}\n")
+    (admin / "gitdir").write_text(f"{os.path.relpath(wt / '.git', admin)}\n")
+    result = _coi_run(
+        coi_binary, wt, f"git -C {wt} rev-parse --is-inside-work-tree && git -C {wt} log --oneline"
+    )
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, f"git must work in a relative worktree:\n{combined}"
     assert "true" in result.stdout
     assert "init" in result.stdout, f"git log should show the commit:\n{combined}"
 

@@ -83,6 +83,25 @@ func TestResolveGitWorktree_RelativeCommondir(t *testing.T) {
 	resolvedEqual(t, layout.CommonDir, common)
 }
 
+func TestResolveGitWorktree_RelativeBackPointer(t *testing.T) {
+	// `git worktree add --relative-paths` writes the back pointer relative
+	// to the gitdir; rewrite the absolute one makeWorktree produced.
+	root := t.TempDir()
+	ws, common, gitDir := makeWorktree(t, root)
+	rel, err := filepath.Rel(gitDir, filepath.Join(ws, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	layout, err := ResolveGitWorktree(ws)
+	if err != nil || layout == nil {
+		t.Fatalf("a relative back pointer must be accepted, got layout=%v err=%v", layout, err)
+	}
+	resolvedEqual(t, layout.CommonDir, common)
+}
+
 func TestResolveGitWorktree_PlainDirIsNoop(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".git", "objects"), 0o755); err != nil {
@@ -148,6 +167,98 @@ func TestResolveGitWorktree_MismatchedBackPointerRefused(t *testing.T) {
 	if _, err := ResolveGitWorktree(ws); err == nil {
 		t.Fatal("a mismatched back pointer must be refused (anti ~/.ssh-redirect)")
 	}
+}
+
+func TestResolveGitWorktree_RelativeBackPointerOtherWorktreeRefused(t *testing.T) {
+	root := t.TempDir()
+	ws, _, gitDir := makeWorktree(t, root)
+	// A second checkout a relative back pointer could name instead.
+	other := filepath.Join(root, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherGit := filepath.Join(other, ".git")
+	if err := os.WriteFile(otherGit, []byte("gitdir: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(gitDir, otherGit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveGitWorktree(ws); err == nil {
+		t.Fatal("a relative back pointer to another worktree must be refused")
+	}
+}
+
+func TestResolveGitWorktree_RelativeBackPointerOutsideRepoRefused(t *testing.T) {
+	root := t.TempDir()
+	ws, _, gitDir := makeWorktree(t, root)
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhereGit := filepath.Join(elsewhere, ".git")
+	if err := os.WriteFile(elsewhereGit, []byte("gitdir: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(gitDir, elsewhereGit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveGitWorktree(ws); err == nil {
+		t.Fatal("a relative back pointer leaving the repository must be refused")
+	}
+}
+
+func TestResolveGitWorktree_EmptyBackPointerRefused(t *testing.T) {
+	ws, _, gitDir := makeWorktree(t, t.TempDir())
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte("\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveGitWorktree(ws); err == nil {
+		t.Fatal("an empty back pointer must be refused")
+	}
+}
+
+func TestResolveGitWorktree_BackPointerSymlinkBeforeDotDot(t *testing.T) {
+	// git resolves symlinks before ".." when it reads the back pointer, so
+	// "lnk/.." names the parent of the symlink's target, not of the gitdir.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(root, "git")
+	realGit := filepath.Join(root, "d", "real.git")
+	ws := filepath.Join(realGit, "checkout")
+	for _, d := range []string{gitDir, filepath.Join(gitDir, "objects"), filepath.Join(realGit, "x"), ws} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// gitDir is its own common dir (no commondir file): it needs the store.
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "d", "real.git", "x"), filepath.Join(gitDir, "lnk")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte("lnk/../checkout/.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	layout, err := ResolveGitWorktree(ws)
+	if err != nil || layout == nil {
+		t.Fatalf("a back pointer through a symlink must resolve as git does, got layout=%v err=%v", layout, err)
+	}
+	resolvedEqual(t, layout.GitDir, gitDir)
 }
 
 func TestResolveGitWorktree_MissingObjectsRefused(t *testing.T) {
