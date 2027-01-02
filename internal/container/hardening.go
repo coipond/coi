@@ -253,11 +253,76 @@ func VerifyKernelSurfacePolicy(containerName string, p HardeningPolicy) error {
 		return err
 	}
 	if v := kernelSurfaceViolations(expanded, p); len(v) > 0 {
-		return fmt.Errorf(
-			"kernel-surface policy cannot be enforced: %s remain(s) in effect via an attached Incus profile, and an instance-local unset cannot override profile config; remove the key(s) from the container's Incus profile(s), or relax [container] docker / [security] reduce_kernel_surface",
-			strings.Join(v, ", "))
+		return kernelSurfaceProfileRefusal(v)
 	}
 	return nil
+}
+
+// KernelSurfaceProfileDefeats is VerifyKernelSurfacePolicy for a container Coi
+// must NOT write to (a name outside its scheme): it refuses only a widening key
+// an ATTACHED Incus PROFILE supplies, never one the instance's own config
+// carries. ReconcileKernelSurfacePolicy converges a Coi container's own keys to
+// the policy first, so a stale instance-local value is rewritten rather than
+// refused; there is no such write for a foreign container, and refusing its own
+// settings would blame a profile that has nothing to do with them. A key the
+// profile supplies and the instance does not is the one case an instance-local
+// unset cannot fix. Free for the default (docker-on) policy: no reads.
+func KernelSurfaceProfileDefeats(containerName string, p HardeningPolicy) error {
+	if p.DockerEnabled() {
+		return nil
+	}
+	expanded, err := readKernelSurfaceConfig(containerName, true)
+	if err != nil {
+		return err
+	}
+	local, err := readKernelSurfaceConfig(containerName, false)
+	if err != nil {
+		return err
+	}
+	if v := profileSurfaceViolations(expanded, local, p); len(v) > 0 {
+		return kernelSurfaceProfileRefusal(v)
+	}
+	return nil
+}
+
+// kernelSurfaceProfileRefusal is the error both VerifyKernelSurfacePolicy and
+// KernelSurfaceProfileDefeats return when a profile defeats the policy: one
+// wording on every start path, so a user sees the same message wherever the
+// refusal happens.
+func kernelSurfaceProfileRefusal(v []string) error {
+	return fmt.Errorf(
+		"kernel-surface policy cannot be enforced: %s remain(s) in effect via an attached Incus profile, and an instance-local unset cannot override profile config; remove the key(s) from the container's Incus profile(s), or relax [container] docker / [security] reduce_kernel_surface",
+		strings.Join(v, ", "))
+}
+
+// profileSurfaceViolations lists the policy violations that come from an
+// attached Incus PROFILE rather than the instance's own config: a key whose
+// EFFECTIVE (expanded) value widens the surface while the instance-local value
+// does not. A widening key the instance itself carries is its owner's own
+// setting, not a profile defeating the policy, so it is not reported here.
+// security.syscalls.deny is never reported: an instance-local deny list
+// overrides a profile's, so a gap in the effective list is the instance's own,
+// never a profile's doing.
+func profileSurfaceViolations(expanded, local map[string]string, p HardeningPolicy) []string {
+	if p.DockerEnabled() {
+		return nil
+	}
+	var v []string
+	for _, key := range []string{
+		"security.nesting",
+		"security.syscalls.intercept.mknod",
+		"security.syscalls.intercept.setxattr",
+	} {
+		if incusTruthy(expanded[key]) && !incusTruthy(local[key]) {
+			v = append(v, key+"="+strings.TrimSpace(expanded[key]))
+		}
+	}
+	if lowPortDefeats(expanded["linux.sysctl.net.ipv4.ip_unprivileged_port_start"]) &&
+		!lowPortDefeats(local["linux.sysctl.net.ipv4.ip_unprivileged_port_start"]) {
+		v = append(v, "linux.sysctl.net.ipv4.ip_unprivileged_port_start="+
+			strings.TrimSpace(expanded["linux.sysctl.net.ipv4.ip_unprivileged_port_start"]))
+	}
+	return v
 }
 
 // kernelSurfaceViolations is the pure core of VerifyKernelSurfacePolicy: given
@@ -279,10 +344,9 @@ func kernelSurfaceViolations(expanded map[string]string, p HardeningPolicy) []st
 			violations = append(violations, key+"="+strings.TrimSpace(expanded[key]))
 		}
 	}
-	if s := strings.TrimSpace(expanded["linux.sysctl.net.ipv4.ip_unprivileged_port_start"]); s != "" {
-		if n, err := strconv.Atoi(s); err != nil || n < 1024 {
-			violations = append(violations, "linux.sysctl.net.ipv4.ip_unprivileged_port_start="+s)
-		}
+	if lowPortDefeats(expanded["linux.sysctl.net.ipv4.ip_unprivileged_port_start"]) {
+		violations = append(violations, "linux.sysctl.net.ipv4.ip_unprivileged_port_start="+
+			strings.TrimSpace(expanded["linux.sysctl.net.ipv4.ip_unprivileged_port_start"]))
 	}
 	if p.reducesKernelSurface() {
 		// Instance-local deny (which we write) overrides any profile deny, so
@@ -331,6 +395,19 @@ func incusTruthy(s string) bool {
 		return true
 	}
 	return false
+}
+
+// lowPortDefeats reports whether a
+// linux.sysctl.net.ipv4.ip_unprivileged_port_start value widens the surface
+// below the kernel default of 1024 (an unparseable value fails closed). An
+// empty value is unset, which does not widen.
+func lowPortDefeats(value string) bool {
+	s := strings.TrimSpace(value)
+	if s == "" {
+		return false
+	}
+	n, err := strconv.Atoi(s)
+	return err != nil || n < 1024
 }
 
 // KernelSurfaceMatches reports whether current (as returned by

@@ -983,6 +983,12 @@ type initOptions struct {
 	// preBootApplied, when set, is told whether the creation took preBoot,
 	// before preStart runs, so preStart sets the same keys only when it did not.
 	preBootApplied *bool
+	// initSucceeded, when set, is told that `incus init` created the container,
+	// before the checks and preStart run. A caller that must delete only an
+	// instance this call created reads it instead of guessing from `incus list`
+	// around the launch: a name Incus already had fails init with "already
+	// exists", so initSucceeded stays false and that container is left alone.
+	initSucceeded *bool
 	// startRetry, when set, runs the container's start (with its own
 	// fallbacks) through it — e.g. an address-pool retry. nil = one start.
 	startRetry func(containerName string, start func(string) error) error
@@ -1134,6 +1140,12 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 		if err := IncusExec(args...); err != nil {
 			return err
 		}
+	}
+	// `incus init` created the instance: from here a failure is a refused check
+	// or a failed start, not a name that already existed. A caller that deletes
+	// only what this call made reads this instead of an `incus list` guess.
+	if opts.initSucceeded != nil {
+		*opts.initSucceeded = true
 	}
 	if OnContainerCreated != nil {
 		OnContainerCreated(containerName, imageAlias)
