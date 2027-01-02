@@ -21,7 +21,7 @@
     "secret_paths": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Workspace-relative globs to MASK inside the container: each match is mounted read-only over an empty file/dir so the agent can neither read nor modify it (e.g. [\".env\", \"*.pem\", \"secrets/**\"]). Additive protection — honored from any scope; merges as a union."
+      "description": "Workspace-relative globs to MASK inside the container: each match is mounted read-only over an empty file/dir so the agent can neither read nor modify it (e.g. [\".env\", \"*.pem\", \"secrets/**\"]). A file the host replaces while the container runs is masked again, and the new content may be readable until then. If the mask cannot be set again, coi freezes the container until `coi unfreeze`. Additive protection — honored from any scope; merges as a union."
     },
     "disable_protection": {
       "type": "boolean",

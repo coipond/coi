@@ -231,7 +231,7 @@ func runAgentRelay(statePath string) error {
 				log.Errorf("[agent-relay] %v", err)
 			}
 		}()
-		superviseUntilGone(ctx, state.ContainerName, "[agent-relay]", agentRelayPollInterval, supervisorMaxQueryFailure, log)
+		superviseUntilGone(ctx, state.ContainerName, "[agent-relay]", agentRelayPollInterval, supervisorMaxQueryFailure, log, nil)
 		cancelServe()
 		serving.Wait()
 		_ = ln.Close()

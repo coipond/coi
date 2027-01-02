@@ -126,7 +126,9 @@ func writeSessionSavedAt(t *testing.T, sessions, id, containerName, savedAt stri
 
 // reconcileStoppedLeftover runs the reconcile phase of an ephemeral launch
 // resuming resumeID over mgr
-func reconcileStoppedLeftover(sessions, resumeID string, mgr container.ContainerManager) error {
+func reconcileStoppedLeftover(t *testing.T, sessions, resumeID string, mgr container.ContainerManager) error {
+	t.Helper()
+	fakeLimitsIncusCases(t, "coi-leftover-1", "config: {}\ndevices: {}\n", "STOPPED", "")
 	st := &setupState{
 		opts:   SetupOptions{ResumeFromID: resumeID, SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(string) {}},
 		result: &SetupResult{Manager: mgr, ContainerName: "coi-leftover-1"},
@@ -140,7 +142,7 @@ func TestPhaseReconcileExisting_ResumeSavesStoppedLeftoverBeforeDelete(t *testin
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
 
-	if err := reconcileStoppedLeftover(sessions, "abc", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "abc", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
@@ -163,7 +165,7 @@ func TestPhaseReconcileExisting_ResumeSavesAnotherSessionsLeftoverIntoIt(t *test
 	writeLeftoverSession(t, sessions, "aaa", "coi-leftover-1", "2026-11-22T11:00:00Z", "other")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
 
-	if err := reconcileStoppedLeftover(sessions, "zzz", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "zzz", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
@@ -183,7 +185,7 @@ func TestPhaseReconcileExisting_ResumeSavesAnotherToolsLeftoverIntoIt(t *testing
 			writeLeftoverSession(t, codexSessions, id, "coi-leftover-1", "2026-11-22T11:00:00Z", "other")
 			mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
 
-			if err := reconcileStoppedLeftover(sessions, "abc", mgr); err != nil {
+			if err := reconcileStoppedLeftover(t, sessions, "abc", mgr); err != nil {
 				t.Fatal(err)
 			}
 			if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
@@ -201,7 +203,7 @@ func TestPhaseReconcileExisting_ResumeSkipsLeftoverNoSessionNames(t *testing.T) 
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-2", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
 
-	if err := reconcileStoppedLeftover(sessions, "abc", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "abc", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "delete" {
@@ -215,7 +217,7 @@ func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenSaveFails(t *testing.T) {
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{pullErr: errors.New("permission denied")}
 
-	err := reconcileStoppedLeftover(sessions, "abc", mgr)
+	err := reconcileStoppedLeftover(t, sessions, "abc", mgr)
 	if err == nil || !strings.Contains(err.Error(), "leaving it in place") {
 		t.Fatalf("err = %v, want a failed save that keeps the container", err)
 	}
@@ -230,7 +232,7 @@ func TestPhaseReconcileExisting_NewSessionSavesStoppedLeftoverBeforeDelete(t *te
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
 
-	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
@@ -251,7 +253,7 @@ func TestPhaseReconcileExisting_NewSessionDeletesLeftoverNoSessionNames(t *testi
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-2", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
 
-	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "delete" {
@@ -334,7 +336,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedInAWholeSecondSaveIsSaved(t *test
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, created: created(t, "2026-11-22T10:00:00.9Z")}
 
-	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
@@ -348,7 +350,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedAfterSubSecondSaveIsNotSaved(t *t
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00.3Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "fresh"}, created: created(t, "2026-11-22T10:00:00.9Z")}
 
-	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "delete" {
@@ -362,7 +364,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedBeforeSubSecondSaveIsSaved(t *tes
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00.9Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, created: created(t, "2026-11-22T10:00:00.3Z")}
 
-	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
@@ -376,7 +378,7 @@ func TestPhaseReconcileExisting_LeftoverCreationUnknownIsNotSaved(t *testing.T) 
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, createdErr: errors.New("incus query failed")}
 
-	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+	if err := reconcileStoppedLeftover(t, sessions, "", mgr); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(mgr.calls, ","); got != "delete" {
@@ -390,7 +392,7 @@ func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenCreationUnknown(t *testin
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, createdErr: errors.New("incus query failed")}
 
-	err := reconcileStoppedLeftover(sessions, "abc", mgr)
+	err := reconcileStoppedLeftover(t, sessions, "abc", mgr)
 	if err == nil || !strings.Contains(err.Error(), "leaving it in place") || !strings.Contains(err.Error(), "incus query failed") {
 		t.Fatalf("err = %v, want a failed save that keeps the container", err)
 	}
@@ -404,4 +406,55 @@ func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenCreationUnknown(t *testin
 // stdin, the tests inspect the same text.
 func (f *fakeDirProbe) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
 	return f.ExecCommand(script, opts)
+}
+
+// maskDevices is the config of a container with one secret mask.
+const maskDevices = "config: {}\ndevices:\n  mask-1:\n    path: /workspace/.env\n    source: /masks/empty-file\n    type: disk\n"
+
+// A launch neither resumes a frozen container without setting its secret masks
+// again nor deletes it: it names the command that resumes it.
+func TestPhaseReconcileExisting_RefusesFrozenWithMasks(t *testing.T) {
+	for name, opts := range map[string]SetupOptions{
+		"coi-frozen-leftover-1": {},
+		"coi-frozen-reuse-1":    {Persistent: true},
+		"coi-frozen-explicit-1": {ContainerName: "coi-frozen-explicit-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			logPath := fakeLimitsIncusCases(t, name, maskDevices, "FROZEN", "")
+			opts.Logger = func(string) {}
+			st := &setupState{opts: opts, result: &SetupResult{Manager: container.NewManager(name), ContainerName: name}}
+			teardown, err := st.phaseReconcileExisting(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "coi unfreeze "+name) || teardown != nil {
+				t.Errorf("err = %v, teardown = %v, want the refusal that names coi unfreeze", err, teardown != nil)
+			}
+			if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "start "+name) || strings.Contains(string(b), "delete "+name) || strings.Contains(string(b), "config device") {
+				t.Errorf("the frozen container was changed, started or deleted:\n%s", b)
+			}
+		})
+	}
+}
+
+func TestRefuseFrozenWithMasks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for name, tt := range map[string]struct {
+		config, status string
+		want           string
+	}{
+		"refuse-stopped":    {maskDevices, "STOPPED", ""},
+		"refuse-no-masks":   {"config: {}\ndevices: {}\n", "FROZEN", ""},
+		"refuse-frozen":     {maskDevices, "FROZEN", "coi unfreeze refuse-frozen"},
+		"refuse-unreadable": {maskDevices, "", "failed to check"},
+	} {
+		cases := ""
+		if tt.status == "" {
+			cases = `  *"list "*) exit 1 ;;
+`
+		}
+		fakeLimitsIncusCases(t, name, tt.config, tt.status, cases)
+		err := RefuseFrozenWithMasks(name)
+		if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tt.want)
+		}
+	}
 }

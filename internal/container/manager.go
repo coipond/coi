@@ -110,7 +110,7 @@ func (m *Manager) Stop(force bool) error {
 	if force {
 		return StopContainer(m.ContainerName)
 	}
-	return incusExecClassified("stop", m.ContainerName)
+	return incusExecClassified(stopArgs(context.Background(), m.ContainerName, false)...)
 }
 
 // Delete deletes the container
@@ -181,7 +181,13 @@ const maxDevicePatchBytes = 96 * 1024
 // PATCH merges the devices map into the existing devices, but it resets an
 // omitted description, so the current one is read first and sent back.
 func (m *Manager) MountDisks(mounts []DiskMount) error {
-	if len(mounts) == 0 {
+	return m.MountDisksWithConfig(mounts, nil)
+}
+
+// MountDisksWithConfig is MountDisks that also sets the config keys, in the
+// last PATCH: they are set only together with all devices.
+func (m *Manager) MountDisksWithConfig(mounts []DiskMount, config map[string]string) error {
+	if len(mounts) == 0 && len(config) == 0 {
 		return nil
 	}
 	instanceURL := fmt.Sprintf("/1.0/instances/%s?project=%s",
@@ -199,11 +205,15 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 
 	devices := map[string]map[string]string{}
 	size := 0
-	flush := func() error {
-		if len(devices) == 0 {
+	flush := func(config map[string]string) error {
+		if len(devices) == 0 && len(config) == 0 {
 			return nil
 		}
-		body, err := json.Marshal(map[string]any{"description": inst.Description, "devices": devices})
+		fields := map[string]any{"description": inst.Description, "devices": devices}
+		if len(config) > 0 {
+			fields["config"] = config
+		}
+		body, err := json.Marshal(fields)
 		if err != nil {
 			return err
 		}
@@ -226,14 +236,14 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 			return err
 		}
 		if size+len(entry) > maxDevicePatchBytes {
-			if err := flush(); err != nil {
+			if err := flush(nil); err != nil {
 				return err
 			}
 		}
 		devices[d.Name] = dev
 		size += len(entry)
 	}
-	return flush()
+	return flush(config)
 }
 
 // CreatedAt returns when Incus created the container.
@@ -375,6 +385,13 @@ func (m *Manager) DiskDevices() (map[string]DiskDevice, error) {
 		return nil, err
 	}
 	return diskDevicesFrom(devices), nil
+}
+
+// FreshDiskDevices is DiskDevices without the config cache, which does not see
+// what another process changed in the last seconds.
+func (m *Manager) FreshDiskDevices() (map[string]DiskDevice, error) {
+	invalidateConfigCache()
+	return m.DiskDevices()
 }
 
 // AppliedState is what an instance actually runs with, profile-inherited
@@ -835,7 +852,7 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 // terminal. The CLI uses the flag to tell an Incus failure (the incus client
 // prints its error on stderr) from the command's own exit 1 without asking
 // Incus again; the stderr itself is not kept, because the command's output
-// has no size bound.
+// has no size bound. On a [exec] timeout the error matches ErrExecTimedOut.
 func (m *Manager) ExecArgsStreamed(commandArgs []string, opts ExecCommandOptions) (bool, error) {
 	args := []string{"exec", m.ContainerName}
 	args = appendExecOpts(args, opts)
@@ -845,8 +862,20 @@ func (m *Manager) ExecArgsStreamed(commandArgs []string, opts ExecCommandOptions
 	}
 	args = append(args, "--")
 	args = append(args, envArgs...)
+	if opts.Timeout > 0 {
+		args = append(args, timeoutWords(opts.Timeout)...)
+	}
 	args = append(args, commandArgs...)
-	return runIncusStreamingSeen(envIn, args...)
+	if opts.Timeout == 0 {
+		return runIncusStreamingSeen(envIn, args...)
+	}
+
+	var seen seenWriter
+	timedOut, err := runExecLimited(envIn, os.Stderr, io.MultiWriter(os.Stderr, &seen), opts.Timeout, args...)
+	if timedOut {
+		err = SentinelError(ErrExecTimedOut, "command timed out after "+opts.Timeout.String())
+	}
+	return bool(seen), err
 }
 
 // ExecArgsCapture executes a command with raw arguments and captures output (no bash -c wrapping, preserves whitespace)
@@ -858,15 +887,54 @@ func (m *Manager) ExecArgsCapture(commandArgs []string, opts ExecCommandOptions)
 // ExecArgsCaptureStreams is ExecArgsCapture that also returns the command's
 // stderr, not trimmed, on success and on failure.
 func (m *Manager) ExecArgsCaptureStreams(commandArgs []string, opts ExecCommandOptions) (string, string, error) {
+	capture, err := m.ExecArgsCaptureResult(commandArgs, opts)
+	return capture.Stdout, capture.Stderr, err
+}
+
+// ExecArgsCaptureResult runs the command and returns its captured streams
+// with the byte totals [exec] max_output counts: without a limit the totals
+// are the lengths of the kept text. On a [exec] timeout the error matches
+// ErrExecTimedOut and the output produced before the stop is kept.
+func (m *Manager) ExecArgsCaptureResult(commandArgs []string, opts ExecCommandOptions) (ExecCapture, error) {
 	envArgs, envIn, err := envFromStdin(opts.Env)
 	if err != nil {
-		return "", "", err
+		return ExecCapture{}, err
 	}
 	args := appendExecOpts([]string{"exec", m.ContainerName}, opts)
 	args = append(args, "--")
 	args = append(args, envArgs...)
+	if opts.Timeout > 0 {
+		args = append(args, timeoutWords(opts.Timeout)...)
+	}
 	args = append(args, commandArgs...)
-	return incusOutputStreamsInput(context.Background(), envIn, args...)
+
+	if opts.Timeout == 0 && opts.MaxOutput == 0 {
+		stdout, stderr, err := incusOutputStreamsInput(context.Background(), envIn, args...)
+		return ExecCapture{
+			Stdout:      stdout,
+			Stderr:      stderr,
+			StdoutTotal: int64(len(stdout)),
+			StderrTotal: int64(len(stderr)),
+		}, err
+	}
+
+	var stdout, stderr headTail
+	stdout.max = opts.MaxOutput
+	stderr.max = opts.MaxOutput
+	timedOut, err := runExecLimited(envIn, &stdout, &stderr, opts.Timeout, args...)
+	capture := ExecCapture{
+		Stdout:      stdout.String(),
+		Stderr:      stderr.String(),
+		StdoutTotal: stdout.Total,
+		StderrTotal: stderr.Total,
+	}
+	if timedOut {
+		return capture, SentinelError(ErrExecTimedOut, "command timed out after "+opts.Timeout.String())
+	}
+	if err != nil {
+		return capture, toExitError(err, strings.TrimSpace(stderr.String()))
+	}
+	return capture, nil
 }
 
 // ExecCommandOptions holds options for executing commands
@@ -879,6 +947,13 @@ type ExecCommandOptions struct {
 	Interactive bool // Attach stdin/stdout/stderr for interactive sessions
 	// Stdin is the command's input; used only with Capture.
 	Stdin io.Reader
+	// Timeout bounds the command's run; on expiry the command is stopped and
+	// the error matches ErrExecTimedOut. ExecArgs ignores it: killing an
+	// attached exec would leave the caller's terminal in raw mode. 0 = no limit.
+	Timeout time.Duration
+	// MaxOutput caps the bytes kept per captured stream, head and tail
+	// preserved; used only on the capture paths. 0 = keep everything.
+	MaxOutput int
 }
 
 // execEnv returns the argv words that set opts.Env for the command, and the

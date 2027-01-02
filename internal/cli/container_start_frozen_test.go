@@ -304,7 +304,7 @@ func TestContainerStart_StatusUnreadableNeverStarts(t *testing.T) {
 // A frozen start clears the freeze reason like any other start; a refused
 // one keeps it: the container is still frozen for that reason.
 func TestContainerStart_FrozenStateReason(t *testing.T) {
-	const name = "coi-abc12345-1"
+	const name = "coi-abc12345-45" // the config cache is per name
 	reasonCfg := "config:\n  user.coi.state_reason: monitor:Reverse shell detected\n" +
 		"  user.coi.state_reason_at: \"2026-11-28T03:00:00Z\"\n" +
 		"devices:\n  eth0:\n    type: nic\n    network: incusbr0\n" +

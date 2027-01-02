@@ -351,6 +351,9 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 		if running, _ := mgr.Running(); running {
 			return fmt.Errorf("container %s is already running — another session may be using it; pick a different --slot or stop it first", containerName)
 		}
+		if err := session.RefuseFrozenWithMasks(containerName); err != nil {
+			return err
+		}
 		// Reconcile start-time-only state on the STOPPED container before starting:
 		// the workspace-sourced security devices are stripped and re-established
 		// against the current workspace, so a source removed while stopped can't
@@ -385,6 +388,9 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 		// checkout's live named session mid-flight.
 		if running, _ := mgr.Running(); running {
 			return fmt.Errorf("container %s is already running — another session may be using it; pick a different --slot or stop it first", containerName)
+		}
+		if err := session.RefuseFrozenWithMasks(containerName); err != nil {
+			return err
 		}
 		if container.DeleteProtected(context.Background(), containerName) {
 			return errors.New(container.DeleteProtectedRefusal(containerName))

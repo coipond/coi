@@ -30,6 +30,7 @@ func TestCaptureExitCode(t *testing.T) {
 			errors.Join(container.ErrIncusUnavailable, &container.ExitError{ExitCode: 3}),
 			3,
 		},
+		{"exec timeout is 124", container.SentinelError(container.ErrExecTimedOut, "command timed out after 100ms"), 124},
 		{"unclassified failure", errors.New("plain boom"), ExitGeneric},
 	}
 	for _, tt := range tests {
@@ -60,6 +61,7 @@ func TestCaptureError(t *testing.T) {
 			"exit status 3",
 		},
 		{"plain error prints its message", errors.New("plain boom"), "plain boom"},
+		{"exec timeout prints its message", container.SentinelError(container.ErrExecTimedOut, "command timed out after 100ms"), "command timed out after 100ms"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -25,14 +25,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// A shell session's security monitor, nft network monitor and runtime-limit
-// timer must keep running for as long as the container does. They used to
-// live inside the `coi shell` process and stop with its teardown — which runs
-// as soon as `coi shell --background` returns, or when the user detaches or
-// exits the agent while the container is kept running — leaving the agent
-// unmonitored and its max_duration unenforced. `coi shell` now hands them to a
-// per-container supervisor process (`coi supervise`, detached with setsid)
-// that lives until the container stops or is deleted.
+// A shell session's security monitor, nft network monitor, runtime-limit timer
+// and secret_paths watch must keep running for as long as the container does,
+// not only as long as `coi shell`: that returns at once with --background, and
+// when the user detaches or exits the agent while the container is kept
+// running. So `coi shell` hands them to a per-container supervisor process
+// (`coi supervise`, detached with setsid) that lives until the container stops
+// or is deleted.
 
 // supervisorPollInterval is how often the supervisor checks whether its
 // container still exists.
@@ -60,10 +59,10 @@ const supervisorBusyPoll = time.Millisecond
 // there instead of racing the wall clock.
 var supervisorBusyHook func()
 
-// supervisorState is what `coi shell` hands its supervisor: only the config
-// sections the supervised services read. Tool, credential and environment
-// settings are deliberately left out — they can hold secrets, and the
-// supervisor doesn't need them.
+// supervisorState is what `coi shell` or `coi container start` hands a
+// supervisor: only the config sections the supervised services read. Tool,
+// credential and environment settings are deliberately left out — they can hold
+// secrets, and the supervisor doesn't need them.
 type supervisorState struct {
 	ContainerName string                  `json:"container_name"`
 	WorkspacePath string                  `json:"workspace_path"`
@@ -72,6 +71,10 @@ type supervisorState struct {
 	Monitoring    config.MonitoringConfig `json:"monitoring"`
 	Detection     config.DetectionConfig  `json:"detection"`
 	Runtime       config.RuntimeLimits    `json:"runtime"`
+	// SecretMasks is nil when the container has no secret_paths masks.
+	SecretMasks *secretMaskState `json:"secret_masks,omitempty"`
+	// MasksOnly is set for startSecretMaskSupervisor's supervisor.
+	MasksOnly bool `json:"masks_only,omitempty"`
 	// PolicyOnly marks a state written just to record the applied network
 	// policy (no supervisor runs from it): the [monitoring] section is empty
 	// and readers must keep their own.
@@ -91,11 +94,16 @@ func writeSavedPolicy(cfg *config.Config, containerName string) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(supervisorState{
+	return writeSupervisorState(statePath, supervisorState{
 		ContainerName: containerName,
 		Network:       cfg.Network,
 		PolicyOnly:    true,
 	})
+}
+
+// writeSupervisorState writes state for readSupervisorState.
+func writeSupervisorState(statePath string, state supervisorState) error {
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -106,9 +114,9 @@ func writeSavedPolicy(cfg *config.Config, containerName string) error {
 }
 
 // needsSupervisor reports whether a session has anything for a supervisor to
-// run: security monitoring or a runtime limit.
-func needsSupervisor(cfg *config.Config, runtime config.RuntimeLimits) bool {
-	if config.BoolVal(cfg.Monitoring.Enabled) {
+// run: security monitoring, a runtime limit or the watch over masks.
+func needsSupervisor(cfg *config.Config, runtime config.RuntimeLimits, masks *secretMaskState) bool {
+	if masks != nil || config.BoolVal(cfg.Monitoring.Enabled) {
 		return true
 	}
 	d, err := limits.ParseDuration(runtime.MaxDuration)
@@ -235,24 +243,24 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 	}
 	// Probe only: the supervisor takes the lock itself.
 	_ = held.Close()
+	return false, launchSupervisor(statePath, state, log)
+}
 
-	data, err := json.Marshal(state)
-	if err != nil {
-		return false, err
+// launchSupervisor writes state to statePath and starts a supervisor process
+// on it.
+func launchSupervisor(statePath string, state supervisorState, log *logger.SessionLogger) error {
+	if err := writeSupervisorState(statePath, state); err != nil {
+		return err
 	}
-	if err := os.WriteFile(statePath, data, 0o600); err != nil {
-		return false, err
-	}
-
 	exe, err := os.Executable()
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err := startSupervisorProcess(exe, statePath, log.ErrPath()); err != nil {
-		return false, fmt.Errorf("start supervisor: %w", err)
+		return fmt.Errorf("start supervisor: %w", err)
 	}
 	log.Printf("[supervisor] started for %s", state.ContainerName)
-	return false, nil
+	return nil
 }
 
 // startSupervisorProcess launches the detached supervisor process for
@@ -305,12 +313,12 @@ func waitSupervisorExit(containerName string, timeout time.Duration) bool {
 }
 
 // supervisorNotice is the line coi shell prints once the session supervisor
-// owns the monitoring and runtime limit. The monitors used to announce
-// themselves on the terminal from inside coi shell; the supervisor writes to
-// the session log instead, so this says what it covers, that it outlives this
-// command, and where to look. It never uses the [limits] prefix: runtime-limit
-// diagnostics are kept off the terminal (#372).
-func supervisorNotice(monitoring bool, maxDuration string, alreadyRunning bool, logPath string) string {
+// owns any of the security monitoring, the runtime limit and the secret_paths
+// watch. The supervisor itself writes only to the session log, so this says
+// what it covers, that it outlives this command, and where to look. It never
+// uses the [limits] prefix: runtime-limit diagnostics are kept off the terminal
+// (#372).
+func supervisorNotice(monitoring bool, maxDuration string, masks, alreadyRunning bool, logPath string) string {
 	var covers []string
 	if monitoring {
 		covers = append(covers, "security monitoring")
@@ -318,7 +326,13 @@ func supervisorNotice(monitoring bool, maxDuration string, alreadyRunning bool, 
 	if d, err := limits.ParseDuration(maxDuration); err == nil && d > 0 {
 		covers = append(covers, "the "+maxDuration+" max_duration limit")
 	}
+	if masks {
+		covers = append(covers, "the secret_paths watch")
+	}
 	what := strings.Join(covers, " and ")
+	if len(covers) == 3 {
+		what = covers[0] + ", " + covers[1] + " and " + covers[2]
+	}
 	msg := "[supervisor] Running " + what + " until the container stops"
 	if alreadyRunning {
 		msg = "[supervisor] Already running for this container (" + what + ")"
@@ -333,7 +347,7 @@ var superviseStatePath string
 
 var superviseCmd = &cobra.Command{
 	Use:    "supervise",
-	Short:  "Run a session's monitoring and runtime limit until its container stops (internal)",
+	Short:  "Run a session's monitoring, runtime limit and secret_paths watch until its container stops (internal)",
 	Hidden: true,
 	Args:   usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -346,26 +360,28 @@ func init() {
 	_ = superviseCmd.MarkFlagRequired("state")
 }
 
-// runSupervisor runs the container's monitoring and runtime-limit timer until
-// the container stops or is deleted, then stops them (removing their nft
-// rules) and exits.
+// runSupervisor runs the container's monitoring, runtime-limit timer and
+// secret_paths watch until the container stops or is deleted, then stops them
+// (removing the nft rules) and exits.
 func runSupervisor(statePath string) error {
 	state, err := readSupervisorState(statePath)
 	if err != nil {
 		return err
 	}
-	_, lockPath, err := supervisorPaths(state.ContainerName)
-	if err != nil {
-		return err
+	if !state.MasksOnly {
+		_, lockPath, err := supervisorPaths(state.ContainerName)
+		if err != nil {
+			return err
+		}
+		held, err := lockSupervisorWaiting(lockPath)
+		if err != nil {
+			return fmt.Errorf("supervisor lock: %w", err)
+		}
+		if held == nil {
+			return nil // another supervisor already runs for this container
+		}
+		defer held.Close()
 	}
-	held, err := lockSupervisorWaiting(lockPath)
-	if err != nil {
-		return fmt.Errorf("supervisor lock: %w", err)
-	}
-	if held == nil {
-		return nil // another supervisor already runs for this container
-	}
-	defer held.Close()
 
 	// Same process-wide settings `coi shell` applied for this session.
 	container.Configure(state.Incus.Project, state.Incus.CodeUser, state.Incus.CodeUID)
@@ -402,15 +418,42 @@ func runSupervisor(statePath string) error {
 		defer tm.Stop()
 	}
 
-	superviseUntilGone(ctx, state.ContainerName, "[supervisor]", supervisorPollInterval, supervisorMaxQueryFailure, log)
+	var stopWatch func()
+	startWatch := func() {
+		stopWatch = func() {}
+		if state.SecretMasks != nil {
+			stopWatch = startSecretMaskWatch(ctx, state.ContainerName, *state.SecretMasks, func(msg string) {
+				log.Errorf("[security] %s", msg)
+			})
+		}
+	}
+	startWatch()
+	defer func() { stopWatch() }()
+
+	superviseUntilGone(ctx, state.ContainerName, "[supervisor]", supervisorPollInterval, supervisorMaxQueryFailure, log,
+		func() bool {
+			masks, changed := secretMasksChanged(state.ContainerName, state.SecretMasks)
+			if !changed {
+				return false
+			}
+			if state.MasksOnly {
+				log.Printf("[supervisor] %s was started again, stopping", state.ContainerName)
+				return true
+			}
+			stopWatch()
+			state.SecretMasks = masks
+			startWatch()
+			return false
+		})
 	return nil
 }
 
 // superviseUntilGone polls containerGone every interval until the container is
 // gone or deleted, ctx is cancelled, or Incus cannot report its state for
-// maxQueryFailure straight. prefix labels each log line. It returns when
-// supervision ends.
-func superviseUntilGone(ctx context.Context, name, prefix string, interval, maxQueryFailure time.Duration, log *logger.SessionLogger) {
+// maxQueryFailure straight. prefix labels each log line. onPoll runs before
+// each status query; when it returns true, supervision ends; a nil onPoll
+// does nothing. It returns when supervision ends.
+func superviseUntilGone(ctx context.Context, name, prefix string, interval, maxQueryFailure time.Duration, log *logger.SessionLogger, onPoll func() bool) {
 	log.Printf("%s supervising %s", prefix, name)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -421,6 +464,9 @@ func superviseUntilGone(ctx context.Context, name, prefix string, interval, maxQ
 			log.Printf("%s stopping (signal)", prefix)
 			return
 		case <-ticker.C:
+			if onPoll != nil && onPoll() {
+				return
+			}
 			gone, why, err := containerGone(name)
 			if err != nil {
 				if failingSince.IsZero() {

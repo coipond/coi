@@ -1615,6 +1615,29 @@ def container_config_get(container_name, key):
     return r.stdout.strip()
 
 
+def wait_for_secrets_rehidden(container_name, timeout=60):
+    """Poll until coi has hidden a replaced secret_paths file again and the
+    container runs; fail after timeout."""
+    deadline = time.monotonic() + timeout
+    while not container_config_get(container_name, "user.coi.secrets_rehidden_at"):
+        assert time.monotonic() < deadline, (
+            f"the replaced file in {container_name} was not hidden again within {timeout}s"
+        )
+        time.sleep(0.2)
+    status = wait_for_incus_status(container_name, "RUNNING", timeout=30, poll_interval=0.2)
+    assert status == "RUNNING", f"{container_name} is {status} after its file was hidden again"
+
+
+def assert_env_masked(coi_binary, container_name):
+    """Assert that /workspace/.env reads empty in the container and refuses a
+    write."""
+    rc, out = exec_in(coi_binary, container_name, 'echo "env=[$(cat /workspace/.env)]"')
+    assert rc == 0 and "env=[]" in out, f"/workspace/.env is readable in the container: {out}"
+    rc, out = exec_in(coi_binary, container_name, "echo changed > /workspace/.env")
+    assert rc != 0, f"/workspace/.env is writable in the container: {out}"
+    assert_read_only_error(out, "/workspace/.env")
+
+
 NIC_SECURITY_KEYS = ("security.ipv4_filtering", "security.mac_filtering", "security.port_isolation")
 
 

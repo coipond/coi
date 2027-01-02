@@ -62,7 +62,7 @@ func TestGetProfileSchema_AllDefsPresent(t *testing.T) {
 		"GitConfig", "SSHConfig",
 		"SecurityConfig",
 		"NFTMonitoringConfig", "MonitoringConfig",
-		"TimezoneConfig", "ShellConfig",
+		"TimezoneConfig", "ShellConfig", "ExecConfig",
 	}
 	for _, name := range expected {
 		if _, ok := doc.Defs[name]; !ok {

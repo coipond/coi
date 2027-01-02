@@ -133,7 +133,7 @@ func TestStartMonitoringPhase_SavesSessionPolicy(t *testing.T) {
 	a := &App{cfg: cfg}
 	s := &shellState{
 		absWorkspace: t.TempDir(),
-		result:       &session.SetupResult{ContainerName: "coi-sh1", Logger: logger.NewDiscard()},
+		result:       &session.SetupResult{ContainerName: "coi-sh1", Logger: logger.NewDiscard(), SecurityAppliedAt: time.Now()},
 	}
 	teardown, err := a.startMonitoringPhase(s).Run(context.Background())
 	if err != nil {

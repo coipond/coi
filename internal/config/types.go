@@ -95,6 +95,7 @@ type Config struct {
 	Monitoring  MonitoringConfig  `toml:"monitoring"`
 	Timezone    TimezoneConfig    `toml:"timezone"`
 	Clean       CleanConfig       `toml:"clean"`
+	Exec        ExecConfig        `toml:"exec"`
 	Detection   DetectionConfig   `toml:"detection"`
 	// Prompts is the named "fire and forget" prompt registry consumed by
 	// `coi run --prompt-name <name>` (#701). Each value is either an inline
@@ -359,6 +360,19 @@ type CleanConfig struct {
 	StoppedOlderThan string `toml:"stopped_older_than"`
 }
 
+// ExecConfig contains `coi container exec` settings
+type ExecConfig struct {
+	// Timeout bounds one `coi container exec` command: a Go duration, "30s",
+	// "5m". On expiry coi stops the command and exits 124, as timeout(1).
+	// Unset = no time limit.
+	Timeout string `toml:"timeout"`
+	// MaxOutput caps the bytes `coi container exec --capture` keeps per
+	// stream, keeping the head and the tail of what the command wrote.
+	// Unset or 0 = keep everything; a pointer so an explicit 0 lifts an
+	// earlier limit.
+	MaxOutput *int `toml:"max_output"`
+}
+
 // SSHConfig contains SSH-related settings
 type SSHConfig struct {
 	ForwardAgent *bool `toml:"forward_agent"` // Forward host SSH agent to container: list keys and sign only, not add/remove/lock (default: false)
@@ -513,7 +527,9 @@ type SecurityConfig struct {
 	// contained agent can neither read its contents nor modify it (e.g.
 	// [".env", "*.pem", "secrets/**"]). The host file is left untouched. Unlike
 	// protected_paths (read-only, but contents stay readable), this hides
-	// contents — repo-local secret read-exfil + tamper protection. Purely
+	// contents — repo-local secret read-exfil + tamper protection. A file the
+	// host replaces while the container runs is masked again, and may be
+	// readable until then; if that fails the container is frozen. Purely
 	// additive, so it is honored from any scope and merges as a union: an
 	// untrusted project config can only ADD denies, never remove them.
 	SecretPaths []string `toml:"secret_paths"`
@@ -886,6 +902,7 @@ type ProfileConfig struct {
 	Timezone   *TimezoneConfig   `toml:"timezone"`
 	Shell      *ShellConfig      `toml:"shell"`
 	Clean      *CleanConfig      `toml:"clean"`
+	Exec       *ExecConfig       `toml:"exec"`
 }
 
 // ToolConfig represents AI coding tool configuration
