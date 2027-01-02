@@ -2,11 +2,13 @@ package session
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 )
 
 // A `coi trust` given after the launch's early check — an image build can wait
@@ -55,5 +57,33 @@ func TestPhaseFilterTrusted_RefusesMountApprovedAfterEarlyCheck(t *testing.T) {
 	}
 	if st.opts.MountConfig == nil || len(st.opts.MountConfig.Mounts) != 1 {
 		t.Errorf("kept mounts %+v, want the approved mount", st.opts.MountConfig)
+	}
+}
+
+// A `coi image publish` reading a stopped leftover into an image holds its
+// publish lock. The launch that reuses the slot (a `coi shell --resume` or a
+// plain launch finding the container stopped) refuses before the leftover
+// save and delete, so the publish's image stays complete and the container
+// survives for the publish to delete.
+func TestPhaseReconcileExisting_RefusesLeftoverBeingPublished(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "coi-9b9b9b9b-1"
+	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+	release, err := TryLockForPublish(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	st := &setupState{
+		opts:   SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}},
+		result: &SetupResult{Manager: container.NewManager(name), ContainerName: name},
+	}
+	if _, err := st.phaseReconcileExisting(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "publishing") {
+		t.Fatalf("err = %v, want the publish refusal", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "delete ") {
+		t.Errorf("a container being published must not be deleted; calls:\n%s", b)
 	}
 }

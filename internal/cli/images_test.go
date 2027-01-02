@@ -172,6 +172,42 @@ func TestImagePublish_FailureReleasesLock(t *testing.T) {
 	}
 }
 
+// `incus publish` also accepts <container>/<snapshot>: the publish must
+// reach Incus with such a name (the lock guards the container part, so the
+// name never enters the lock path).
+func TestImagePublish_SnapshotNameReachesPublish(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	logPath := fakeIncusCases(t, "box", "", "STOPPED", `  *"publish "*) echo "fingerprint: abc123" ;;`)
+	if err := executeArgs(t, "image", "publish", "box/snap0", "snap-alias"); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "publish box/snap0") {
+		t.Errorf("the snapshot publish did not run; calls:\n%s", b)
+	}
+}
+
+// The snapshot's lock is its container's lock: a publish holding the lock for
+// box refuses a publish of box/snap0 (and the other way round), because
+// deleting the container would delete the snapshot mid-publish.
+func TestImagePublish_SnapshotNameUsesContainerLock(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	logPath := fakeIncusCases(t, "box", "", "STOPPED", `  *"publish "*) echo "fingerprint: abc123" ;;`)
+	release, err := session.TryLockForPublish("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	err = executeArgs(t, "image", "publish", "box/snap0", "snap-alias")
+	if got := ExitCodeFor(err); got != 1 {
+		t.Fatalf("exit = %d (err %v), want 1: the container lock guards the snapshot", got, err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "publish ") {
+		t.Errorf("a refused publish must not run; calls:\n%s", b)
+	}
+}
+
 func TestImageDelete_ExitCodes(t *testing.T) {
 	tests := []struct {
 		name    string

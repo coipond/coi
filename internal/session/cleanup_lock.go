@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/coipond/coi/internal/flock"
@@ -77,11 +78,18 @@ func cleanupLockFile(containerName string) (string, error) {
 }
 
 // publishLockFile is the path of the publish lock for a container, beside the
-// cleanup lock so one temp dir redirects both in tests.
+// cleanup lock so one temp dir redirects both in tests. `incus publish` also
+// accepts <container>/<snapshot>; a snapshot lives in its container, so the
+// lock guards the container part: deleting that container would delete the
+// snapshot mid-publish. Cutting at the first slash also keeps the lock file
+// one name inside the lock dir whatever the caller passed.
 func publishLockFile(containerName string) (string, error) {
 	dir, err := launchLocksDir()
 	if err != nil {
 		return "", err
+	}
+	if i := strings.IndexByte(containerName, '/'); i >= 0 {
+		containerName = containerName[:i]
 	}
 	return filepath.Join(dir, containerName+".publish.lock"), nil
 }

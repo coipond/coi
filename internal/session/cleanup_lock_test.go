@@ -553,3 +553,40 @@ func TestTryLockForDelete_BusyOnPublishLock(t *testing.T) {
 		lf.Close()
 	}
 }
+
+// `incus publish` also accepts <container>/<snapshot>. The lock guards the
+// container part: the snapshot lives in that container, so deleting the
+// container would delete the snapshot mid-publish, and cutting at the first
+// slash keeps every lock file one name inside the lock dir (`../x` cannot
+// escape it).
+func TestPublishLockFile_SnapshotName(t *testing.T) {
+	useTempLaunchLocks(t)
+	dir, err := launchLocksDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"box/snap0", "../x", "a/../../b", "/abs"} {
+		path, err := publishLockFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Dir(path) != dir {
+			t.Errorf("publishLockFile(%q) = %s, want it inside %s", name, path, dir)
+		}
+	}
+	path, err := publishLockFile("box/snap0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(path) != "box.publish.lock" {
+		t.Errorf("base = %s, want box.publish.lock", filepath.Base(path))
+	}
+	release, err := TryLockForPublish("box/snap0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tryPublishLock("box"); !errors.Is(err, flock.ErrBusy) {
+		t.Errorf("the container lock is not held by the snapshot publish: %v", err)
+	}
+	release()
+}

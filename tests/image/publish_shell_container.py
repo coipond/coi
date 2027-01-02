@@ -83,8 +83,9 @@ def test_publish_shell_container(coi_binary, cleanup_containers, workspace_dir):
         assert image_fingerprint(image_name), f"image {image_name} should exist"
         assert incus_status(container_name) == "", "container should be gone after the publish"
 
-        # === Phase 5: No saved session for this container is persistent ===
+        # === Phase 5: The saved session exists and is not persistent ===
 
+        found = False
         for meta_path in glob.glob(
             str(Path.home() / ".coi" / "sessions-*" / "*" / "metadata.json")
         ):
@@ -93,9 +94,11 @@ def test_publish_shell_container(coi_binary, cleanup_containers, workspace_dir):
             except (OSError, ValueError):
                 continue
             if meta.get("container_name") == container_name:
+                found = True
                 assert not meta.get("persistent", False), (
                     f"leaving the container to a publish must not mark the session persistent: {meta_path}"
                 )
+        assert found, f"no saved session metadata names {container_name}: the check proved nothing"
     finally:
         if child.isalive():
             child.kill(force=True)

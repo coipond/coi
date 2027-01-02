@@ -748,6 +748,27 @@ func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
 	}
 }
 
+// A `coi image publish` reading the stopped leftover a `coi run --slot N` is
+// about to replace holds the publish lock: the run refuses before deleting
+// it, so the publish's image stays complete.
+func TestLaunchOrReuse_RefusesLeftoverBeingPublished(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeDeleteIncus(t, `  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+`)
+	release, err := session.TryLockForPublish("coi-abc12345-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	err = launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
+	if err == nil || !strings.Contains(err.Error(), "publishing") {
+		t.Fatalf("err = %v, want the publish refusal", err)
+	}
+	if calls := deleteCalls(t, logPath); len(calls) != 0 {
+		t.Errorf("delete calls = %v, want none while a publish holds the lock", calls)
+	}
+}
+
 // The persistent-restart path runs the address retry: with the launch context
 // already cancelled the wait stops there, so the error is the context's and
 // not the raw incus address error.
