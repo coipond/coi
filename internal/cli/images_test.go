@@ -3,8 +3,12 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/flock"
+	"github.com/coipond/coi/internal/session"
 )
 
 // incusFailCase is a fakeIncusCases line making the fake incus fail the call
@@ -60,6 +64,111 @@ func TestImagePublish_DeleteFails(t *testing.T) {
 	}
 	if !strings.HasPrefix(err.Error(), "image pub-alias was published (fingerprint abc123), but container pub-c was not deleted") {
 		t.Errorf("err = %q, want it to start with the published image", err)
+	}
+}
+
+// A publish that finds the container's publish lock held (another coi is
+// publishing, deleting or restarting it) refuses before any container work:
+// exit 1, the error names the container, and nothing is stopped, published or
+// deleted.
+func TestImagePublish_BusyLockRefuses(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	logPath := fakeIncusCases(t, "pub-c", "", "RUNNING", `  *"publish "*) echo "fingerprint: abc123" ;;`)
+	release, err := session.TryLockForPublish("pub-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	err = executeArgs(t, "image", "publish", "pub-c", "pub-alias")
+	if got := ExitCodeFor(err); got != 1 {
+		t.Fatalf("exit = %d (err %v), want 1", got, err)
+	}
+	if !strings.Contains(err.Error(), "pub-c") {
+		t.Errorf("err = %q, want it to name the container", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	for _, verb := range []string{"stop ", "publish ", "delete "} {
+		if strings.Contains(string(b), verb) {
+			t.Errorf("a refused publish must not run %q; calls:\n%s", verb, b)
+		}
+	}
+}
+
+// A publish lock that cannot be opened for a reason other than busy (a
+// directory at its path) fails the publish too, before any container work.
+func TestImagePublish_UnopenableLockRefuses(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	logPath := fakeIncusCases(t, "pub-c", "", "RUNNING", `  *"publish "*) echo "fingerprint: abc123" ;;`)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".coi", "locks", "pub-c.publish.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = executeArgs(t, "image", "publish", "pub-c", "pub-alias")
+	if got := ExitCodeFor(err); got != 1 {
+		t.Fatalf("exit = %d (err %v), want 1", got, err)
+	}
+	b, _ := os.ReadFile(logPath)
+	for _, verb := range []string{"stop ", "publish ", "delete "} {
+		if strings.Contains(string(b), verb) {
+			t.Errorf("a refused publish must not run %q; calls:\n%s", verb, b)
+		}
+	}
+}
+
+// The publish holds the container's publish lock across its own publish and
+// delete, so a concurrent Cleanup or clean leaves the container to it; the lock
+// is free once the command returns.
+func TestImagePublish_HoldsLockDuringPublishAndDelete(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(home, ".coi", "locks", "pub-c.publish.lock")
+	cases := `  *"publish "*) flock -n ` + lockPath + ` true && echo FREE > $d/pubstate || echo HELD > $d/pubstate; echo "fingerprint: abc123" ;;
+  *"delete pub-c"*) flock -n ` + lockPath + ` true && echo FREE > $d/delstate || echo HELD > $d/delstate ;;
+`
+	logPath := fakeIncusCases(t, "pub-c", "", "RUNNING", cases)
+	fakeDir := filepath.Dir(logPath)
+	if err := executeArgs(t, "image", "publish", "pub-c", "pub-alias"); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	for _, f := range []string{"pubstate", "delstate"} {
+		b, err := os.ReadFile(filepath.Join(fakeDir, f))
+		if err != nil {
+			t.Fatalf("%s not written (its arm did not run?): %v", f, err)
+		}
+		if strings.TrimSpace(string(b)) != "HELD" {
+			t.Errorf("%s during publish = %q, want HELD", f, strings.TrimSpace(string(b)))
+		}
+	}
+	if lf, err := flock.TryLock(lockPath); err != nil {
+		t.Errorf("publish lock still held after the command: %v", err)
+	} else {
+		lf.Close()
+	}
+}
+
+// A publish that fails still releases the lock (it is deferred), so a later
+// operation is not blocked behind a failed publish.
+func TestImagePublish_FailureReleasesLock(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(home, ".coi", "locks", "pub-c.publish.lock")
+	fakeIncusCases(t, "pub-c", "", "RUNNING", incusFailCase("publish ", "Project not found"))
+	if got := ExitCodeFor(executeArgs(t, "image", "publish", "pub-c", "pub-alias")); got == 0 {
+		t.Fatalf("publish should have failed")
+	}
+	if lf, err := flock.TryLock(lockPath); err != nil {
+		t.Errorf("publish lock still held after a failed publish: %v", err)
+	} else {
+		lf.Close()
 	}
 }
 

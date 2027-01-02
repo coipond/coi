@@ -512,6 +512,28 @@ func TestReclaimStoppedContainer_SkipsWhileCleanupLockHeld(t *testing.T) {
 	}
 }
 
+// A container a publish is reading (publish lock held) is skipped by the sweep
+// too: TryLockForDelete takes the publish lock, so the sweep does not delete a
+// container mid-publish.
+func TestReclaimStoppedContainer_SkipsWhilePublishLockHeld(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	t.Setenv("HOME", t.TempDir())
+	fake := &stoppedLeftoverFake{}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+	release, err := TryLockForPublish("coi-bbbbbbbb-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	reclaimStoppedContainer("coi-bbbbbbbb-2", containerOwner{}, func(string) {})
+
+	if n := len(fake.calls); n != 0 {
+		t.Errorf("calls = %q, want none while the publish lock is held", fake.calls)
+	}
+}
+
 // The sweep releases both locks it took, so a later launch is not blocked.
 func TestReclaimStoppedContainer_ReleasesLocks(t *testing.T) {
 	useTempLaunchLocks(t)

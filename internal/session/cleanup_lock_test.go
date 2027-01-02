@@ -1,6 +1,8 @@
 package session
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/tool"
 )
@@ -324,5 +327,229 @@ func TestCleanup_NoCleanupLockForNonSlotName(t *testing.T) {
 	b, _ := os.ReadFile(logPath)
 	if !strings.Contains(string(b), "delete ") {
 		t.Errorf("Cleanup must run its path without the lock; calls:\n%s", b)
+	}
+}
+
+// A concurrent `coi image publish` holds the container's publish lock while it
+// reads the rootfs into an image. A session Cleanup of that stopped container
+// finds the lock busy: it saves its session and tears the network down, but
+// leaves the container to the publish (no delete), so the publish's image is
+// complete and the publish deletes the container. The session stays
+// non-persistent: the publish, not a `coi persist`, is why the container is
+// left. This holds for a slot name and for a `--container` name alike.
+func TestCleanup_LeavesContainerBeingPublished(t *testing.T) {
+	for _, name := range []string{"coi-aaaaaaaa-1", "mybox"} {
+		t.Run(name, func(t *testing.T) {
+			useTempLaunchLocks(t)
+			logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+			writeCodexHome(t, filepath.Dir(logPath))
+			release, err := TryLockForPublish(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+
+			sessionsDir := t.TempDir()
+			net := &fakeNetworkManager{}
+			var lines []string
+			if err := Cleanup(CleanupOptions{
+				ContainerName:  name,
+				SessionID:      "s1",
+				SaveSession:    true,
+				SessionsDir:    sessionsDir,
+				Tool:           tool.NewCodex(),
+				NetworkManager: net,
+				Logger:         func(m string) { lines = append(lines, m) },
+			}); err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			joined := strings.Join(lines, "\n")
+			if !strings.Contains(joined, "publishing") {
+				t.Errorf("the leave-alone message must name the publish:\n%s", joined)
+			}
+			if _, err := os.Stat(filepath.Join(sessionsDir, "s1", ".codex")); err != nil {
+				t.Errorf("the save must still run: %v", err)
+			}
+			md, err := LoadSessionMetadata(filepath.Join(sessionsDir, "s1", "metadata.json"))
+			if err != nil {
+				t.Fatalf("metadata: %v", err)
+			}
+			if md.Persistent {
+				t.Error("leaving the container to a publish must not mark the session persistent")
+			}
+			if net.teardownCalls != 1 {
+				t.Errorf("the network must be torn down once, got %d", net.teardownCalls)
+			}
+			b, _ := os.ReadFile(logPath)
+			if strings.Contains(string(b), "delete ") {
+				t.Errorf("Cleanup must not delete a container a publish is reading; calls:\n%s", b)
+			}
+		})
+	}
+}
+
+// A publish holds the lock and the session save fails: Cleanup still leaves the
+// container to the publish (no delete) whether or not keep_on_failed_save is
+// set, because the publish deletes the container anyway — the failed-save
+// "kept" text would be false. The message says the data could not be saved.
+func TestCleanup_LeavesContainerBeingPublished_FailedSave(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep=%v", keep), func(t *testing.T) {
+			useTempLaunchLocks(t)
+			name := "coi-eeeeeeee-1"
+			logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+			// sessionsDir is a regular file: the save cannot create it and fails.
+			sessionsDir := filepath.Join(t.TempDir(), "sessions-codex")
+			if err := os.WriteFile(sessionsDir, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			release, err := TryLockForPublish(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			net := &fakeNetworkManager{}
+			var lines []string
+			if err := Cleanup(CleanupOptions{
+				ContainerName:    name,
+				SessionID:        "s1",
+				SaveSession:      true,
+				SessionsDir:      sessionsDir,
+				Tool:             tool.NewCodex(),
+				NetworkManager:   net,
+				KeepOnFailedSave: keep,
+				Logger:           func(m string) { lines = append(lines, m) },
+			}); err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			joined := strings.Join(lines, "\n")
+			if !strings.Contains(joined, "publishing") {
+				t.Errorf("must leave the container to the publish:\n%s", joined)
+			}
+			if !strings.Contains(joined, "could NOT be saved") {
+				t.Errorf("must say the session data could not be saved:\n%s", joined)
+			}
+			if strings.Contains(joined, "Container kept") {
+				t.Errorf("must not claim the container is kept when the publish deletes it:\n%s", joined)
+			}
+			if net.teardownCalls != 1 {
+				t.Errorf("network torn down once, got %d", net.teardownCalls)
+			}
+			b, _ := os.ReadFile(logPath)
+			if strings.Contains(string(b), "delete ") {
+				t.Errorf("must not delete; calls:\n%s", b)
+			}
+		})
+	}
+}
+
+// Cleanup holds the publish lock across its own delete, so a `coi image
+// publish` cannot start reading the rootfs mid-delete; the lock is free once
+// Cleanup returns.
+func TestCleanup_HoldsPublishLockDuringDelete(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "coi-dddddddd-1"
+	pubPath, err := publishLockFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := `  *" delete "*) flock -n ` + pubPath + ` true && echo FREE > $d/pubstate || echo HELD > $d/pubstate ;;
+`
+	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", cases)
+	writeCodexHome(t, filepath.Dir(logPath))
+
+	if err := Cleanup(CleanupOptions{
+		ContainerName: name,
+		SessionID:     "s1",
+		SaveSession:   true,
+		SessionsDir:   t.TempDir(),
+		Tool:          tool.NewCodex(),
+		Logger:        func(string) {},
+	}); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	state, err := os.ReadFile(filepath.Join(filepath.Dir(logPath), "pubstate"))
+	if err != nil {
+		t.Fatalf("the delete case did not run (container not deleted?): %v", err)
+	}
+	if strings.TrimSpace(string(state)) != "HELD" {
+		t.Errorf("publish lock during delete = %q, want HELD", strings.TrimSpace(string(state)))
+	}
+	if cf, err := tryPublishLock(name); err != nil {
+		t.Errorf("publish lock still held after Cleanup returned: %v", err)
+	} else {
+		cf.Close()
+	}
+}
+
+// A publish lock that cannot be opened for a reason other than busy (a
+// directory at the lock path) warns and runs the normal path: no waiting fixes
+// such an error, so the stopped container is still deleted.
+func TestCleanup_PublishLockUnopenableRunsNormalPath(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "coi-88888888-1"
+	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+	writeCodexHome(t, filepath.Dir(logPath))
+	pubPath, err := publishLockFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pubPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var lines []string
+	sessionsDir := t.TempDir()
+	if err := Cleanup(CleanupOptions{
+		ContainerName: name,
+		SessionID:     "s1",
+		SaveSession:   true,
+		SessionsDir:   sessionsDir,
+		Tool:          tool.NewCodex(),
+		Logger:        func(m string) { lines = append(lines, m) },
+	}); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "could not take the publish lock") {
+		t.Errorf("an unopenable publish lock must warn:\n%s", joined)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "delete ") {
+		t.Errorf("a publish lock error that is not busy must run the normal path; calls:\n%s", b)
+	}
+}
+
+// TryLockForDelete takes the publish lock too, so `coi clean` and the address
+// sweep do not delete a container a publish is reading. With the publish lock
+// held it returns ErrBusy and leaves the launch and cleanup locks free (it
+// closes the ones it took before failing).
+func TestTryLockForDelete_BusyOnPublishLock(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "coi-12121212-1"
+	release, err := TryLockForPublish(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := TryLockForDelete(name); !errors.Is(err, flock.ErrBusy) {
+		t.Errorf("TryLockForDelete with the publish lock held = %v, want ErrBusy", err)
+	}
+	if cl, err := tryCleanupLock(name); err != nil {
+		t.Errorf("cleanup lock left held: %v", err)
+	} else {
+		cl.Close()
+	}
+	hash, _, perr := ParseContainerName(name)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	lp, err := launchLockFile(GetContainerPrefix() + hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf, err := flock.TryLock(lp); err != nil {
+		t.Errorf("launch lock left held: %v", err)
+	} else {
+		lf.Close()
 	}
 }
