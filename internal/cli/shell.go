@@ -942,7 +942,7 @@ var startMonitorDaemon = func(ctx context.Context, cfg monitor.DaemonConfig) (mo
 }
 
 // startMonitoringDaemon starts the background security monitor
-func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, ioStartupWindow bool, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
+func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, ioStartupWindow bool, cfg *config.Config, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
 	// Get home directory for audit log
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -995,7 +995,7 @@ func printAuditLockWait(path string) {
 
 // monitorDaemonConfig builds the security monitor's config from cfg, without
 // its callbacks and allowlist provider.
-func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) monitor.DaemonConfig {
+func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, auditLogPath string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) monitor.DaemonConfig {
 	return monitor.DaemonConfig{
 		ContainerName:              containerName,
 		WorkspacePath:              workspacePath,
@@ -1026,7 +1026,7 @@ func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, audit
 }
 
 // startNFTMonitoringDaemon starts the nftables network monitor
-func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *nftmonitor.NFTMonitorDaemon) error {
+func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *config.Config, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *nftmonitor.NFTMonitorDaemon) error {
 	// Route the nft monitor's COI_NFT_DEBUG diagnostics to the session log
 	// instead of the user's attached terminal (issue #372 class).
 	nftmonitor.SetLogger(log)
@@ -1089,14 +1089,19 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 }
 
 // nftMonitorConfig builds the nft monitor's config from cfg, without its
-// callbacks.
-func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) nftmonitor.Config {
+// callbacks. The nft monitor sees packet attempts, never a socket past its
+// handshake, so the permit check it gets always answers established=false.
+func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP, auditLogPath string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) nftmonitor.Config {
+	var nftPermitted func(proto, ip string, port int) bool
+	if permitted != nil {
+		nftPermitted = func(proto, ip string, port int) bool { return permitted(proto, ip, port, false) }
+	}
 	return nftmonitor.Config{
 		ContainerName:             containerName,
 		ContainerIP:               containerIP,
 		AllowedCIDRs:              allowedCIDRs,
 		NetworkMode:               cfg.Network.Mode,
-		PermittedDestination:      permitted,
+		PermittedDestination:      nftPermitted,
 		PermittedDestinationReady: permitsReady,
 		ExplicitPortPermit:        portPermitted,
 		GatewayIP:                 gatewayIP,

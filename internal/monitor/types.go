@@ -319,7 +319,7 @@ type DaemonConfig struct {
 	// ExplicitPortPermit, when set, reports whether the user permitted proto
 	// traffic to that exact ip:port ([[network.hosts]] ports, an allowed_domains
 	// :ports entry). Only such a connection skips the suspicious-port check.
-	ExplicitPortPermit PermittedDestinationFunc
+	ExplicitPortPermit ExplicitPortPermitFunc
 	// Gateway, when set, returns the container's bridge gateway IP. A socket
 	// to its DNS or DHCP port is not flagged. Asked only for such a socket.
 	Gateway func() string
@@ -368,5 +368,12 @@ type DaemonConfig struct {
 }
 
 // PermittedDestinationFunc reports whether the firewall accepts proto ("tcp" /
-// "udp") traffic from the container to ip:port.
-type PermittedDestinationFunc func(proto, ip string, port int) bool
+// "udp") traffic from the container to ip:port. established is true for a TCP
+// socket past SYN_SENT: its handshake got through the firewall, so a host
+// destination it reached was accepted there even when no parsed rule says so.
+type PermittedDestinationFunc func(proto, ip string, port int, established bool) bool
+
+// ExplicitPortPermitFunc reports whether the user explicitly permitted proto
+// traffic to ip:port (a [[network.hosts]] port, an allowed_domains :ports
+// entry): a firewall permit is not one.
+type ExplicitPortPermitFunc func(proto, ip string, port int) bool

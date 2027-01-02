@@ -30,7 +30,8 @@ func fakeBridgeHost(t *testing.T, c, net string) string {
 
 // fakeBridgeHostNft is fakeBridgeHost whose `nft -f -` records its script in
 // the sudo log and exits with scriptExit, and whose
-// `nft -j list chain ip coi forward` answers coiForwardChain.
+// `nft -j list chain ip coi forward` answers coiForwardChain; the input chain
+// is reported missing, so permit checks keep the forward verdict.
 func fakeBridgeHostNft(t *testing.T, c, net string, scriptExit int) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -53,6 +54,7 @@ case "$*" in
   "iptables -C"*) exit 1 ;;
   "nft -f -") cat >> %[1]q; exit %[2]d ;;
   "nft -j list chain ip coi forward") echo '%[3]s' ;;
+  "nft -j list chain ip coi input") echo "Error: No such file or directory (cannot find specified path)" >&2; exit 1 ;;
 esac
 exit 0
 `, sudoLog, scriptExit, coiForwardChain),
