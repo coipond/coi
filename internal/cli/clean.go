@@ -70,10 +70,10 @@ or session supervisor is still running (its lock is held) is skipped, also
 for containers outside this project, and so is the log of any listed
 container that is not stopped. --dry-run only counts what would go.
 
-The default step also removes stale lock files in ~/.coi/locks: launch and
-cleanup locks of containers that no longer exist in any Incus project. A
-lock held by a launch or cleanup in progress is kept. --dry-run only counts
-what would go.
+The default step also removes stale lock files in ~/.coi/locks: launch,
+cleanup and publish locks of containers that no longer exist in any Incus
+project. A lock held by a launch, cleanup or publish in progress is kept.
+--dry-run only counts what would go.
 
 Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
@@ -389,19 +389,20 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 
 // lockStillStopped makes the delete of a container listed as stopped safe
 // against what happened since the listing (the confirmation prompt can take
-// any time): it takes the container's launch and cleanup locks, so no coi
-// launch can start or recreate it and no session Cleanup is saving it (a
-// launch and a Cleanup take these locks for slot-named containers only),
-// then asks Incus again. It reports false, after saying why, when a lock is
-// busy, the container is gone or no longer stopped, or it is another instance
-// than the one listed (its UUID changed). On true the caller deletes, then
-// calls release. On false, liveStatus is the container's current status when
-// it exists and is not stopped, "" for every other outcome.
+// any time): it takes the container's launch, cleanup and publish locks, so
+// no coi launch can start or recreate it, no session Cleanup is saving it and
+// no publish is reading it (a launch and a Cleanup take these locks for
+// slot-named containers only), then asks Incus again. It reports false, after
+// saying why, when a lock is busy, the container is gone or no longer stopped,
+// or it is another instance than the one listed (its UUID changed). On true
+// the caller deletes, then calls release. On false, liveStatus is the
+// container's current status when it exists and is not stopped, "" for every
+// other outcome.
 func lockStillStopped(name, listedUUID string) (release func(), ok bool, liveStatus string) {
 	release, err := session.TryLockForDelete(name)
 	if err != nil {
 		if errors.Is(err, flock.ErrBusy) {
-			fmt.Printf("Skipping %s: a coi launch or cleanup of it is in progress\n", name)
+			fmt.Printf("Skipping %s: a coi launch, cleanup or publish of it is in progress\n", name)
 		} else {
 			fmt.Fprintf(os.Stderr, "Warning: Skipping %s: could not lock it for deletion: %v\n", name, err)
 		}
@@ -622,13 +623,15 @@ func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, 
 }
 
 // lockOwnerExists reports whether the container a lock file belongs to is
-// among existing: a cleanup lock <container>.cleanup.lock names one
-// container exactly; a launch lock <prefix><identity>.lock guards the slot
-// family <prefix><identity>-<slot>, so any existing name under that
-// identity keeps it.
+// among existing: a cleanup or publish lock (<container>.cleanup.lock or
+// <container>.publish.lock) names one container exactly; a launch lock
+// <prefix><identity>.lock guards the slot family <prefix><identity>-<slot>,
+// so any existing name under that identity keeps it.
 func lockOwnerExists(name string, existing map[string]bool) bool {
-	if containerName, ok := strings.CutSuffix(name, ".cleanup.lock"); ok {
-		return existing[containerName]
+	for _, suffix := range []string{".cleanup.lock", ".publish.lock"} {
+		if containerName, ok := strings.CutSuffix(name, suffix); ok {
+			return existing[containerName]
+		}
 	}
 	key := strings.TrimSuffix(name, ".lock")
 	for n := range existing {
@@ -651,7 +654,8 @@ var pruneLocksRemove = os.Remove
 
 // pruneStaleLocks removes the per-container lock files of ~/.coi/locks
 // whose container is gone from every Incus project: launch locks
-// (<prefix><identity>.lock) and cleanup locks (<container>.cleanup.lock).
+// (<prefix><identity>.lock), cleanup locks (<container>.cleanup.lock) and
+// publish locks (<container>.publish.lock).
 // A host that creates a new container per session (CoiPond) otherwise
 // grows one file per session forever. A lock another process holds is
 // skipped, never waited on: its holder is mid-launch or mid-cleanup.

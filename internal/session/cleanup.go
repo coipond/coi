@@ -14,6 +14,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/tool"
@@ -614,54 +615,69 @@ func Cleanup(opts CleanupOptions) error {
 			if running {
 				// Container still running - user exited normally, keep it for potential re-attach.
 				opts.Logger("Container kept running - use 'coi attach' to reconnect, 'coi shutdown' to stop, or 'coi kill' to force stop")
-			} else if saveErr != nil && opts.KeepOnFailedSave {
-				// The stopped container holds the only copy of the
-				// conversation since the last save. Its firewall rules are
-				// not needed while it is stopped; a later launch sets them
-				// up again.
-				if opts.NetworkManager != nil {
-					if err := opts.NetworkManager.Teardown(context.Background(), opts.ContainerName); err != nil {
-						opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
-					}
-				}
-				opts.Logger(keptAfterFailedSaveReport(opts, saveErr, frozen))
-			} else if markErr != nil {
-				// The unreadable mark could say persistent: keep the
-				// container rather than delete a kept one. The session save
-				// above still ran.
-				opts.Logger(fmt.Sprintf("Warning: %v - keeping the container; nothing was deleted", markErr))
-			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
-				// Protected: keep it and name the override — without the
-				// pre-check the delete below would stop the container, get
-				// Incus' refusal back, and report the cleanup as a failure.
-				opts.Logger(container.DeleteProtectedRefusal(opts.ContainerName))
 			} else {
-				// Container stopped (user ran 'sudo poweroff') or frozen -
-				// delete it. delete --force ends a frozen container too:
-				// Incus force-stops it (SIGKILL, then unfreeze) first.
-				if frozen {
-					opts.Logger("Container was frozen, removing...")
-				} else {
-					opts.Logger("Container was stopped, removing...")
+				// The container is stopped. A concurrent `coi image publish`
+				// stops it and reads its rootfs into an image; deleting it
+				// then loses both the image and the container. Take the
+				// publish lock and hold it across the delete below: busy
+				// means a publish (or a `coi clean` or address sweep that
+				// takes it too) is working on this container, so leave it to
+				// that operation. Take it before the failed-save keep below:
+				// that branch's "kept" text would be false, because the
+				// publish deletes the container.
+				publishRelease, publishBusy := holdPublishLock(opts)
+				if publishRelease != nil {
+					defer publishRelease()
 				}
-
-				// Clean up network FIRST while container still exists
-				// This ensures we can get the container IP to remove firewall rules
-				if opts.NetworkManager != nil {
-					if err := opts.NetworkManager.Teardown(context.Background(), opts.ContainerName); err != nil {
-						opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
+				switch {
+				case publishBusy:
+					teardownStoppedNetwork(opts)
+					if saveErr != nil {
+						opts.Logger(fmt.Sprintf("Another coi is publishing %s as an image or deleting it, so it is left alone; if it stays, 'coi clean' removes it. Session data could NOT be saved (%v): the conversation since the last saved copy is at risk", opts.ContainerName, saveErr))
+					} else {
+						opts.Logger(fmt.Sprintf("Another coi is publishing %s as an image or deleting it, so it is left alone; if it stays, 'coi clean' removes it", opts.ContainerName))
 					}
-				}
+				case saveErr != nil && opts.KeepOnFailedSave:
+					// The stopped container holds the only copy of the
+					// conversation since the last save. Its firewall rules
+					// are not needed while it is stopped; a later launch
+					// sets them up again.
+					teardownStoppedNetwork(opts)
+					opts.Logger(keptAfterFailedSaveReport(opts, saveErr, frozen))
+				case markErr != nil:
+					// The unreadable mark could say persistent: keep the
+					// container rather than delete a kept one. The session
+					// save above still ran.
+					opts.Logger(fmt.Sprintf("Warning: %v - keeping the container; nothing was deleted", markErr))
+				case container.DeleteProtected(context.Background(), opts.ContainerName):
+					// Protected: keep it and name the override — without the
+					// pre-check the delete below would stop the container, get
+					// Incus' refusal back, and report the cleanup as a failure.
+					opts.Logger(container.DeleteProtectedRefusal(opts.ContainerName))
+				default:
+					// Container stopped (user ran 'sudo poweroff') or frozen -
+					// delete it. delete --force ends a frozen container too:
+					// Incus force-stops it (SIGKILL, then unfreeze) first.
+					if frozen {
+						opts.Logger("Container was frozen, removing...")
+					} else {
+						opts.Logger("Container was stopped, removing...")
+					}
 
-				// Now delete container
-				if err := mgr.Delete(true); err != nil {
-					opts.Logger(fmt.Sprintf("Warning: Failed to delete container: %v", err))
-				} else if saveErr != nil {
-					// Don't claim the data is safe when the save above failed —
-					// with the container gone it is unrecoverable.
-					opts.Logger(fmt.Sprintf("Container removed - session data could NOT be saved (%v): the conversation since the last saved copy is lost. Set [container] keep_on_failed_save = true to keep the container when a save fails", saveErr))
-				} else {
-					opts.Logger("Container removed (session data saved for --resume)")
+					// Clean up network FIRST while container still exists
+					// This ensures we can get the container IP to remove firewall rules
+					teardownStoppedNetwork(opts)
+
+					// Now delete container
+					if err := mgr.Delete(true); err != nil {
+						opts.Logger(fmt.Sprintf("Warning: Failed to delete container: %v", err))
+					} else if saveErr != nil {
+						// Don't claim the data is safe when the save above failed —
+						// with the container gone it is unrecoverable.
+						opts.Logger(fmt.Sprintf("Container removed - session data could NOT be saved (%v): the conversation since the last saved copy is lost. Set [container] keep_on_failed_save = true to keep the container when a save fails", saveErr))
+					} else {
+						opts.Logger("Container removed (session data saved for --resume)")
+					}
 				}
 			}
 		} else {
@@ -685,6 +701,37 @@ func Cleanup(opts CleanupOptions) error {
 	closeSessionLogger(opts)
 
 	return nil
+}
+
+// teardownStoppedNetwork removes a stopped container's per-IP firewall rules
+// while it still exists; they are not needed while it is stopped and a later
+// launch sets them up again. Teardown is idempotent.
+func teardownStoppedNetwork(opts CleanupOptions) {
+	if opts.NetworkManager == nil {
+		return
+	}
+	if err := opts.NetworkManager.Teardown(context.Background(), opts.ContainerName); err != nil {
+		opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
+	}
+}
+
+// holdPublishLock takes a stopped container's publish lock before Cleanup
+// deletes it, so a concurrent `coi image publish` cannot be reading its
+// rootfs when the delete runs. It returns release (nil when the lock was not
+// taken) and busy, true when a publish, `coi clean` or address sweep holds it:
+// the caller then leaves the container to that operation. A lock error that is
+// not busy warns and proceeds, like acquireCleanupLock: no retry fixes it.
+func holdPublishLock(opts CleanupOptions) (release func(), busy bool) {
+	lock, err := tryPublishLock(opts.ContainerName)
+	switch {
+	case err == nil:
+		return func() { _ = lock.Close() }, false
+	case errors.Is(err, flock.ErrBusy):
+		return nil, true
+	default:
+		opts.Logger(fmt.Sprintf("Warning: could not take the publish lock for %s: %v", opts.ContainerName, err))
+		return nil, false
+	}
 }
 
 // keptAfterFailedSaveReport decides the keep-on-failed-save message. `coi
