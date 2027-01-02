@@ -127,7 +127,7 @@ var HardenedProfileAllowedDomains = []string{
 	"proxy.golang.org", "sum.golang.org",
 	// GitHub
 	"github.com", "codeload.github.com", "objects.githubusercontent.com",
-	"raw.githubusercontent.com",
+	"release-assets.githubusercontent.com", "raw.githubusercontent.com",
 }
 
 // maxInheritanceDepth is the maximum allowed inheritance chain depth
