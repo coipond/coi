@@ -266,6 +266,11 @@ func TestIsLoopbackPython(t *testing.T) {
 		{probe(`r.connect(("127.0.0.1:8000", 1))`), true},
 		{probe(`s.bind(("127.0.0.1",80))`), true},
 		{probe(`s.bind(("attacker",80))`), false},
+		// A Unix socket address crosses no network: a literal that starts where
+		// a path starts names no host, in a call or in a tuple.
+		{probe(`s.connect("/tmp/x.sock")`), true},
+		{probe(`s.bind("/tmp/s.sock")`), true},
+		{probe(`s.bind(("/tmp/s.sock",1))`), true},
 		// A parenthesised value is not a tuple until a comma makes one, so a
 		// printed file name stays a file name.
 		{probe(`print(("evil.sh"))`), true},

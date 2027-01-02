@@ -377,13 +377,15 @@ func pythonURLHostOf(piece string) (string, bool) {
 // gives its host, a numeric port is cut from a bare host, and nothing else is
 // asked of it, because an address is neither a file name nor a printed label.
 // An empty literal is the wildcard host, which listens on every interface and
-// so is not this machine only.
-func pythonAddrHostOf(lit string) string {
+// so is not this machine only. A literal that starts where a path starts is a
+// Unix socket address: it crosses no network, so it names no host and ok is
+// false, which leaves it out of the caller's list.
+func pythonAddrHostOf(lit string) (string, bool) {
+	if lit == "" {
+		return "", true
+	}
 	if strings.Contains(lit, "://") {
-		if host, ok := pythonURLHostOf(lit); ok {
-			return host
-		}
-		return lit
+		return pythonURLHostOf(lit)
 	}
 	if j := strings.IndexAny(lit, "/?#"); j >= 0 {
 		lit = lit[:j]
@@ -394,7 +396,7 @@ func pythonAddrHostOf(lit string) string {
 		!strings.Contains(lit[:i], ":") && pythonAllDigits(lit[i+1:]) {
 		lit = lit[:i]
 	}
-	return lit
+	return lit, lit != ""
 }
 
 // pythonAllDigits reports whether s is a non-empty run of digits: the port of a
@@ -418,9 +420,9 @@ func pythonAllDigits(s string) bool {
 // takes a bare host), and every other literal that reads as host bytes. A
 // literal outside an address position whose last label is a source or data
 // extension is a file name, as the network gate already reads it, and one whose
-// colon carries no port labels a value rather than naming an endpoint. A
-// wildcard bind is returned as "", so the caller sees an address that is not
-// loopback.
+// colon carries no port labels a value rather than naming an endpoint; a
+// literal in an address position that is a path names no host. A wildcard bind
+// is returned as "", so the caller sees an address that is not loopback.
 func pythonVisibleHosts(cmdLower string) []string {
 	cmd := pythonUnquoteShell(cmdLower)
 	hosts := hostPortHosts(cmd)
@@ -431,7 +433,9 @@ func pythonVisibleHosts(cmdLower string) []string {
 	}
 	for _, re := range pythonAddressPositions {
 		for _, m := range re.FindAllStringSubmatch(cmd, -1) {
-			hosts = append(hosts, pythonAddrHostOf(m[1]))
+			if host, ok := pythonAddrHostOf(m[1]); ok {
+				hosts = append(hosts, host)
+			}
 		}
 	}
 	for _, m := range pythonStringHostRe.FindAllStringSubmatch(cmd, -1) {
