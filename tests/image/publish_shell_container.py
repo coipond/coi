@@ -63,9 +63,9 @@ def test_publish_shell_container(coi_binary, cleanup_containers, workspace_dir):
             text=True,
         )
 
-        # === Phase 3: The shell ends at the stop; its cleanup leaves the
-        # container to the publish. The message proves the two overlapped. ===
+        # === Phase 3: The shell ends at the stop; its cleanup leaves the container ===
 
+        # The leave-alone message proves the two overlapped.
         try:
             child.expect(pexpect.EOF, timeout=120)
         except pexpect.TIMEOUT:
