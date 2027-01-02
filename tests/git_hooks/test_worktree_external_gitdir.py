@@ -116,11 +116,16 @@ def test_git_works_in_relative_worktree(coi_binary, cleanup_containers, wt_clean
     `git worktree add --relative-paths` writes): the back pointer is relative
     to the git dir, not to coi's working directory."""
     wt, common = _setup_worktree(tmp_path, wt_cleanup)
+    main = common.parent
     admin = next((common / "worktrees").iterdir())
-    # The CI host git predates --relative-paths (added in 2.48), so rewrite
-    # the linking files by hand in the exact form git 2.48+ writes them.
+    # Not every CI host has git 2.48 (the debian-13 VM lane has 2.47), so
+    # write the linking files and the repo config by hand in the exact form
+    # `git worktree add --relative-paths` produces: relative pointers plus
+    # the format-1 upgrade and the relativeWorktrees extension it records.
     (wt / ".git").write_text(f"gitdir: {os.path.relpath(admin, wt)}\n")
     (admin / "gitdir").write_text(f"{os.path.relpath(wt / '.git', admin)}\n")
+    git("config", "core.repositoryformatversion", "1", cwd=str(main))
+    git("config", "extensions.relativeWorktrees", "true", cwd=str(main))
     result = _coi_run(
         coi_binary, wt, f"git -C {wt} rev-parse --is-inside-work-tree && git -C {wt} log --oneline"
     )
