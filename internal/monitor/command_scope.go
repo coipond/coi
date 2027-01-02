@@ -31,6 +31,9 @@ type commandScope struct {
 	// substitution runs, and where a redirection then leads, is not readable
 	// from the simple commands splitShellCommands returns.
 	unreadable bool
+	// pythonCode is set when the command line runs a Python interpreter with an
+	// inline-code option (python -c), at any nesting this scope reads.
+	pythonCode bool
 }
 
 // interpreterOptions describes the command-line options of an interpreter
@@ -46,13 +49,16 @@ type interpreterOptions struct {
 	// stop lists the letters after which the remaining words are arguments of
 	// a module (python -m), not interpreter options.
 	stop string
+	// python is true for the interpreters that run Python: their inline code
+	// is the code isLoopbackPython reads addresses from.
+	python bool
 }
 
 // interpreters maps an interpreter, by name without its version suffix
 // (python3.12 is python), to its options.
 var interpreters = map[string]interpreterOptions{
-	"python": {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
-	"pypy":   {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
+	"python": {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m", python: true},
+	"pypy":   {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m", python: true},
 	"perl":   {code: "e", value: "I"},
 	"ruby":   {code: "e", value: "ICEr"},
 	// php -B, -R and -E run code before, for each and after input lines.
@@ -250,6 +256,14 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 		s.heads = append(s.heads, name+" "+arg1)
 	}
 
+	// A cost filter, not a rule: pythonCodeInQuotedWord can only answer true for
+	// a word that carries more than one token, so a word that does not is asked
+	// nothing it could answer. Checking here keeps the extra word scan off the
+	// program words of ordinary processes.
+	if !isInterp && !s.pythonCode && strings.ContainsAny(w, " \t\n") {
+		s.pythonCode = pythonCodeInQuotedWord(w)
+	}
+
 	switch {
 	case shellArgv0[prog] || shellArgv0[name]:
 		if payload, ok := shellPayload(cmd, pos); ok {
@@ -271,10 +285,26 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	case isInterp:
 		if hasCodeOption(cmd, pos, interp) {
 			s.bodies = append(s.bodies, strings.ToLower(cmd))
+			s.pythonCode = s.pythonCode || interp.python
 		}
 	case isRenamedSocat(cmd, pos):
 		s.bodies = append(s.bodies, stripSocatEscapesShell(strings.ToLower(cmd)))
 	}
+}
+
+// pythonCodeInQuotedWord reports whether a word that is not a program on its
+// own is a quoted payload running Python with an inline-code option. A command
+// line joined with spaces hands `bash -c 'python3 -c "..."'` over as one word,
+// because the boundary a shell would have used is gone, and the wrapper an
+// agent runs its commands through is written that way: reading the flag out of
+// the word keeps a loopback one-liner inside such a wrapper at its lower level.
+func pythonCodeInQuotedWord(w string) bool {
+	prog, _, end, ok := nextShellWord(w, 0)
+	if !ok {
+		return false
+	}
+	interp, isInterp := interpreterFor(programName(prog))
+	return isInterp && interp.python && hasCodeOption(w, end, interp)
 }
 
 // stripSocatEscapesShell strips socat's quote pairs and backslash escapes from

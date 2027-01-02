@@ -139,7 +139,7 @@ type egressPermitSource interface {
 	Refresh()
 	Start(ctx context.Context, interval time.Duration)
 	Ready() <-chan struct{}
-	Permits(proto, ip string, port int) bool
+	Permits(proto, ip string, port int, established bool) bool
 }
 
 // monitorPermitted readies permits for coi monitor: their rules are read now

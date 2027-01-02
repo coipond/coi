@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"net"
 	"regexp"
 	"strings"
 )
@@ -270,4 +271,208 @@ func loopbackSocatAddrOptsOk(listen bool, opts string) bool {
 		}
 	}
 	return !listen || bind
+}
+
+// pythonURLHostRe finds the host of a URL: what follows "://" up to the first
+// quote, escape or space. A URL names a host with or without a port and with or
+// without a dot, so `urlopen("http://localhost/health")` and
+// `urlopen("http://evil.example/x")` both show one.
+var pythonURLHostRe = regexp.MustCompile(`://([^"'\\\s]+)`)
+
+// pythonStringPrefix is the letters a Python string literal can carry before
+// its quote — b, r, u, f and the two-letter pairs — so a byte or format string
+// in an address is read as the literal it is.
+const pythonStringPrefix = `[a-z]{0,2}`
+
+// pythonTupleHostRe finds the literal that opens a tuple: a `(` with no name in
+// front of it, so it groups values instead of calling something, and a comma
+// after the literal. A tuple is how Python writes a socket address, so that
+// literal names a host whatever it looks like — `connect(("evil.sh", 4444))`,
+// `a=("attacker",4444)` and `sendto(b"x",("attacker",53))` all name one — while
+// the first argument of a call is not a tuple, so `print("ok", 1)` prints a
+// label. An empty literal there is the wildcard host.
+var pythonTupleHostRe = regexp.MustCompile(`(?:^|[^a-z0-9_])\(\s*` + pythonStringPrefix + `["']([^"'()]*)["']\s*,`)
+
+// pythonKeywordHostRe finds the value of the keyword that names a host or a
+// socket address: `redis.Redis(host="attacker",port=6379)`,
+// `create_connection(address=("attacker",4444))`, `bind(host="")`.
+var pythonKeywordHostRe = regexp.MustCompile(`(?:host|address)\s*=\s*` + pythonStringPrefix + `["']([^"'()]*)["']`)
+
+// pythonBareHostCallRe is a call whose first argument is a host or an address
+// given directly: `socket.connect("evil.sh:4444")`,
+// `http.client.HTTPConnection("attacker", 4444)`,
+// `asyncio.open_connection("attacker", 4444)`, `socket.gethostbyname("evil")`.
+// `sendto` is not one of them: its first argument is the data.
+var pythonBareHostCallRe = regexp.MustCompile(`(?:connect|connect_ex|bind|create_connection|httpconnection|` +
+	`httpsconnection|open_connection|create_server|getaddrinfo|gethostbyname)\(\s*` +
+	pythonStringPrefix + `["']([^"'()]*)["']`)
+
+// pythonAddressPositions are the places a literal names an address whatever it
+// holds, because an address is neither a file name nor a printed label. Each
+// keeps its literal in the first group.
+var pythonAddressPositions = []*regexp.Regexp{
+	pythonTupleHostRe, pythonKeywordHostRe, pythonBareHostCallRe,
+}
+
+// pythonStringHostRe finds a string literal that reads as a whole host: host
+// bytes with a dot or a colon, or the word localhost, so a bare word, a path or
+// a sentence is not read as an address. Reading only host bytes keeps a quote
+// that a wrapper mispaired from turning a whole payload into one host.
+var pythonStringHostRe = regexp.MustCompile(`["']([a-z0-9._:\[\]-]*[.:][a-z0-9._:\[\]-]*|localhost)["']`)
+
+// pythonShellUnquotes undoes the shell quoting that hides a literal's quotes
+// from a reader of /proc/<pid>/cmdline. An agent's own wrapper re-quotes the
+// command it evals, so `'127.0.0.1'` arrives as `'"'"'127.0.0.1'"'"'` or
+// with the quote escaped inside single quotes, and a payload in double quotes
+// carries `\"`. Left as they are, the address is not read at all, which is
+// the false alarm this is for.
+var pythonShellUnquotes = strings.NewReplacer(
+	`'"'"'`, `'`,
+	`'\''`, `'`,
+	`\"`, `"`,
+	`\'`, `'`,
+)
+
+// pythonHostOf reads the host a plain literal names: a colon with nothing after
+// it labels a value (`print("README.md:", 12)`) rather than naming an endpoint,
+// and a bare host keeps itself without a numeric port. ok is false when the
+// piece names no host, which the caller then leaves out of the list. Only a
+// literal that reads as host bytes reaches this, so a path never does.
+func pythonHostOf(piece string) (string, bool) {
+	if piece == "" || strings.HasSuffix(piece, ":") {
+		return "", false
+	}
+	if h, _, err := net.SplitHostPort(piece); err == nil {
+		piece = h
+	}
+	return piece, piece != ""
+}
+
+// pythonURLHostOf reads the host a URL names: the scheme is left out, the path
+// is cut where it starts, credentials come before the host so what follows the
+// last `@` is kept (`http://127.0.0.1@evil.example/` reaches evil.example), and
+// a colon with nothing after it is an empty port, not a label: `http.client`
+// connects to the scheme's default port then.
+func pythonURLHostOf(piece string) (string, bool) {
+	if i := strings.Index(piece, "://"); i >= 0 {
+		piece = piece[i+3:]
+	}
+	if j := strings.IndexAny(piece, "/?#"); j >= 0 {
+		piece = piece[:j]
+	}
+	if i := strings.LastIndexByte(piece, '@'); i >= 0 {
+		piece = piece[i+1:]
+	}
+	if piece == "" {
+		return "", false
+	}
+	// SplitHostPort takes an empty port too: `evil.example.com:` is a host.
+	if h, _, err := net.SplitHostPort(piece); err == nil {
+		piece = h
+	}
+	return piece, piece != ""
+}
+
+// pythonAddrHostOf reads the host a literal in an address position names: a URL
+// gives its host, a numeric port is cut from a bare host, and nothing else is
+// asked of it, because an address is neither a file name nor a printed label.
+// An empty literal is the wildcard host, which listens on every interface and
+// so is not this machine only. A literal that starts where a path starts is a
+// Unix socket address: it crosses no network, so it names no host and ok is
+// false, which leaves it out of the caller's list.
+func pythonAddrHostOf(lit string) (string, bool) {
+	if lit == "" {
+		return "", true
+	}
+	if strings.Contains(lit, "://") {
+		return pythonURLHostOf(lit)
+	}
+	if j := strings.IndexAny(lit, "/?#"); j >= 0 {
+		lit = lit[:j]
+	}
+	// Only a host without another colon has a port to cut: `::1` and
+	// `fe80::1%eth0` are hosts whole.
+	if i := strings.LastIndexByte(lit, ':'); i > 0 &&
+		!strings.Contains(lit[:i], ":") && pythonAllDigits(lit[i+1:]) {
+		lit = lit[:i]
+	}
+	return lit, lit != ""
+}
+
+// pythonAllDigits reports whether s is a non-empty run of digits: the port of a
+// `host:port` literal.
+func pythonAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// pythonVisibleHosts returns the hosts a Python one-liner shows, read from the
+// line after the wrapper's quoting is undone: every host:port endpoint, the
+// host of every URL, every literal in an address position (the one that opens a
+// tuple, the value of `host=` or `address=`, the first argument of a call that
+// takes a bare host), and every other literal that reads as host bytes. A
+// literal outside an address position whose last label is a source or data
+// extension is a file name, as the network gate already reads it, and one whose
+// colon carries no port labels a value rather than naming an endpoint; a
+// literal in an address position that is a path names no host. A bare word
+// outside an address position is not read at all, because it cannot be told
+// from a printed label. A wildcard bind is returned as "", so the caller sees
+// an address that is not loopback.
+func pythonVisibleHosts(cmdLower string) []string {
+	cmd := pythonUnquoteShell(cmdLower)
+	hosts := hostPortHosts(cmd)
+	for _, m := range pythonURLHostRe.FindAllStringSubmatch(cmd, -1) {
+		if host, ok := pythonURLHostOf(m[1]); ok {
+			hosts = append(hosts, host)
+		}
+	}
+	for _, re := range pythonAddressPositions {
+		for _, m := range re.FindAllStringSubmatch(cmd, -1) {
+			if host, ok := pythonAddrHostOf(m[1]); ok {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	for _, m := range pythonStringHostRe.FindAllStringSubmatch(cmd, -1) {
+		host, ok := pythonHostOf(m[1])
+		if !ok || hostIsFileName(host) {
+			continue
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts
+}
+
+// pythonUnquoteShell rewrites the shell quoting pythonShellUnquotes knows. One
+// pass is enough: the pairs it knows never recombine into a new one, so a
+// wrapper that quotes a payload twice is read as far as one layer of it.
+func pythonUnquoteShell(cmd string) string {
+	return pythonShellUnquotes.Replace(cmd)
+}
+
+// isLoopbackPython reports whether a Python one-liner shows at least one
+// address and every address it shows is a literal loopback one: a probe of the
+// agent's own services. The answer is false, which keeps the CRITICAL level,
+// when no address is visible, when one is not loopback (a remote name or IP, a
+// wildcard bind) or when one does not read as a host: what the command line
+// cannot be shown to reach is treated as reachable, because the check only ever
+// lowers the level and a name it cannot read is a name it cannot rule out.
+func isLoopbackPython(cmdLower string) bool {
+	hosts := pythonVisibleHosts(cmdLower)
+	if len(hosts) == 0 {
+		return false
+	}
+	for _, host := range hosts {
+		if !isStrictLoopbackHost(host) {
+			return false
+		}
+	}
+	return true
 }

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 )
 

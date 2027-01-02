@@ -19,9 +19,11 @@ def test_oneliner_warn_policy_downgrades_but_still_audits(
     one-liner (a `python3 -c` carrying only a host:port endpoint, no
     unambiguous socket indicator) is downgraded to WARNING: it is logged and
     audited but does NOT kill the container. A one-liner that ALSO carries an
-    unambiguous indicator (socket.socket, fsockopen, ...) stays CRITICAL even
-    under warn — that strong-wins classification is covered by the Go
-    TestReverseShellOneLinerPolicy; the unambiguous class kill path is covered
+    unambiguous indicator (socket.socket, fsockopen, ...) is not silenced by the
+    knob and keeps its CRITICAL level here, where its address is remote — a
+    Python one-liner whose every visible address is loopback is the one case
+    that reads as HIGH instead. That strong-wins classification is covered by the
+    Go TestReverseShellOneLinerPolicy; the unambiguous class kill path is covered
     by test_interpreter_reverse_shell_still_killed and
     test_critical_threat_kills_container."""
     container_name, proc = start_shell(test_workspace, coi_binary, 79)

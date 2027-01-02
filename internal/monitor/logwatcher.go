@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+	"uuid"
 
 	"github.com/coipond/coi/internal/container"
-	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 )
 
