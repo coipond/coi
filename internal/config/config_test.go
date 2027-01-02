@@ -1496,6 +1496,68 @@ func TestGetEffectiveProtectedPaths_WritablePathsSubtracts(t *testing.T) {
 	}
 }
 
+// A writable_paths entry is matched as a path, not as text: a trailing slash
+// or a ./ prefix names the same path and still opts it out.
+func TestGetEffectiveProtectedPaths_WritablePathsSpelling(t *testing.T) {
+	for _, w := range []string{".claude/hooks/", "./.claude/hooks"} {
+		s := &SecurityConfig{
+			ProtectedPaths: []string{".git/hooks", ".claude/hooks"},
+			WritablePaths:  []string{w},
+		}
+		got := s.GetEffectiveProtectedPaths()
+		if len(got) != 1 || got[0] != ".git/hooks" {
+			t.Errorf("writable_paths %q: expected only .git/hooks to remain, got %v", w, got)
+		}
+	}
+}
+
+// The same holds on the protected side: an entry written with a trailing slash
+// is the same path as its plain spelling, so the opt-out matches it too.
+func TestGetEffectiveProtectedPaths_ProtectedPathsSpelling(t *testing.T) {
+	s := &SecurityConfig{
+		ProtectedPaths:           []string{".git/hooks"},
+		AdditionalProtectedPaths: []string{".claude/hooks/"},
+		WritablePaths:            []string{".claude/hooks"},
+	}
+	got := s.GetEffectiveProtectedPaths()
+	if len(got) != 1 || got[0] != ".git/hooks" {
+		t.Errorf("expected the .claude/hooks/ entry to be removed, got %v", got)
+	}
+}
+
+// An entry that names no workspace path (empty, ".", ".." or one that cleans
+// to them) opts nothing out of protection.
+func TestGetEffectiveProtectedPaths_WritablePathsNoPath(t *testing.T) {
+	for _, w := range []string{"", ".", "..", "./..", "sub/..", "sub/../.."} {
+		s := &SecurityConfig{
+			ProtectedPaths: []string{".git/hooks", ".claude/hooks"},
+			WritablePaths:  []string{w},
+		}
+		if got := s.GetEffectiveProtectedPaths(); len(got) != 2 {
+			t.Errorf("writable_paths %q: expected nothing removed, got %v", w, got)
+		}
+	}
+}
+
+// IsWritablePath honors the same path matching, so the dynamically discovered
+// protected paths (worktree and submodule configs) subtract their opt-outs
+// whatever spelling the entry uses.
+func TestIsWritablePath_MatchesCleanedPath(t *testing.T) {
+	s := &SecurityConfig{WritablePaths: []string{".claude/hooks/", "./.git/hooks"}}
+	if !s.IsWritablePath(".claude/hooks") {
+		t.Error(`writable entry ".claude/hooks/" should match ".claude/hooks"`)
+	}
+	if !s.IsWritablePath("./.claude/hooks") {
+		t.Error(`relPath "./.claude/hooks" should match the entry ".claude/hooks/"`)
+	}
+	if !s.IsWritablePath(".git/hooks") {
+		t.Error(`writable entry "./.git/hooks" should match ".git/hooks"`)
+	}
+	if s.IsWritablePath(".claude/settings.json") {
+		t.Error("a path not listed in writable_paths must not report writable")
+	}
+}
+
 // A trusted-scope security override must carry writable_paths through Merge
 // (the opt-out is only honored from trusted config).
 func TestConfigMerge_CarriesWritablePaths(t *testing.T) {
